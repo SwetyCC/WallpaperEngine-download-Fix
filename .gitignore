@@ -1,0 +1,15 @@
+﻿# 本地运行时生成
+doctor.cfg
+startup-error.txt
+selftest.log
+st.txt
+
+# 备份文件
+*.bak
+appworkshop_*.acf.*
+
+# 构建中间产物
+*.pdb
+*.obj
+bin/
+obj/
