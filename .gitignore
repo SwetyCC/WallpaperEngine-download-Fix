@@ -1,4 +1,4 @@
-﻿# 本地运行时生成
+# 本地运行时生成
 doctor.cfg
 startup-error.txt
 selftest.log
@@ -7,6 +7,11 @@ st.txt
 # 备份文件
 *.bak
 appworkshop_*.acf.*
+
+# 构建产物（由 Releases 与 CI 提供）
+WallpaperEngine-download-Fix.exe
+doctor-console.exe
+SHA256.txt
 
 # 构建中间产物
 *.pdb

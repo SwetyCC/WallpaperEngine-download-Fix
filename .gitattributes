@@ -1,0 +1,14 @@
+# 统一换行符：仓库内存 LF，检出时由 git 决定
+* text=auto
+
+*.cs        text
+*.md        text
+*.yml       text
+*.ps1       text
+*.gitignore text
+
+# 二进制，禁止任何换行转换
+*.exe   binary
+*.png   binary
+*.zip   binary
+*.ico   binary
