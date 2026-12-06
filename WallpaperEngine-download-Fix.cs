@@ -2222,6 +2222,7 @@ namespace SteamWorkshopDoctor
         private readonly GlassButton _btnItemDelete = new GlassButton();
         private readonly GlassButton _btnItemDeleteForeign = new GlassButton { Primary = true };
 
+        private static readonly Bitmap BlankThumb = new Bitmap(1, 1);
         private List<WorkshopItem> _items = new List<WorkshopItem>();
         private readonly Dictionary<string, Image> _thumbs = new Dictionary<string, Image>();
         private Finding _itemsFinding;
@@ -2364,14 +2365,13 @@ namespace SteamWorkshopDoctor
                 Dock = DockStyle.Right,
                 Width = 408,
                 ColumnCount = 1,
-                RowCount = 3,
+                RowCount = 2,
                 BackColor = Color.Transparent,
                 Padding = new Padding(0, 28, 24, 0)
             };
             right.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
             right.RowStyles.Add(new RowStyle(SizeType.Absolute, 40F));
             right.RowStyles.Add(new RowStyle(SizeType.Absolute, 38F));
-            right.RowStyles.Add(new RowStyle(SizeType.Absolute, 46F));
 
             var scopeRow = new FlowLayoutPanel
             {
@@ -2425,22 +2425,29 @@ namespace SteamWorkshopDoctor
 
             _btnItems.Text = "查看壁纸明细 →";
             _btnItems.Primary = true;
-            _btnItems.Dock = DockStyle.Fill;
-            _btnItems.Margin = new Padding(0, 8, 0, 0);
+            _btnItems.Size = new Size(240, 34);
+            _btnItems.Anchor = AnchorStyles.Top;
             _btnItems.Click += (s, e) => OpenItems();
-
-            var itemsRow = new Panel { Dock = DockStyle.Fill, BackColor = Color.Transparent };
-            itemsRow.Controls.Add(_btnItems);
 
             right.Controls.Add(scopeRow, 0, 0);
             right.Controls.Add(accRow, 0, 1);
-            right.Controls.Add(itemsRow, 0, 2);
 
             _heroCard.Controls.Add(right);
             _heroCard.Controls.Add(_heroCaption);
             _heroCard.Controls.Add(_status);
             _heroCard.Controls.Add(_sub);
             _heroCard.Controls.Add(pills);
+
+            // 顶部居中的「查看壁纸明细」按钮
+            _heroCard.Controls.Add(_btnItems);
+            _heroCard.Resize += (s, e) =>
+            {
+                int left = (_heroCard.Width - _btnItems.Width) / 2;
+                _btnItems.Left = Math.Max(430, left);
+                _btnItems.Top = 22;
+            };
+            _btnItems.Left = Math.Max(430, (_heroCard.Width - _btnItems.Width) / 2);
+            _btnItems.Top = 22;
 
             // 状态圆点由卡片自绘，位置随卡片
             _heroCard.Paint += (s, e) =>
@@ -3415,7 +3422,8 @@ namespace SteamWorkshopDoctor
                 {
                     BackColor = Color.FromArgb(10, 17, 31),
                     SelectionBackColor = Color.FromArgb(10, 17, 31),
-                    Padding = new Padding(8, 3, 8, 3)
+                    Padding = new Padding(8, 3, 8, 3),
+                    NullValue = null
                 }
             };
             _itemsGrid.Columns.Add(thumb);
@@ -3425,6 +3433,7 @@ namespace SteamWorkshopDoctor
             AddItemCol("size", "大小", 8, 80);
             AddItemCol("state", "状态", 8, 80);
 
+            _itemsGrid.DataError += (s, e) => { e.ThrowException = false; };
             _itemsGrid.CellFormatting += ItemsGrid_CellFormatting;
             _itemsGrid.CellPainting += ItemsGrid_CellPainting;
             _itemsGrid.CellDoubleClick += (s, e) => { if (e.RowIndex >= 0) PreviewCurrentItem(); };
@@ -3511,7 +3520,7 @@ namespace SteamWorkshopDoctor
                     img = LoadThumb(it.PreviewPath);
                     _thumbs[it.Id] = img;
                 }
-                e.Value = img;
+                e.Value = img == null ? (object)BlankThumb : img;
                 e.FormattingApplied = true;
                 return;
             }
@@ -3612,7 +3621,7 @@ namespace SteamWorkshopDoctor
             _itemsGrid.Rows.Clear();
             foreach (WorkshopItem it in rows)
             {
-                int i = _itemsGrid.Rows.Add(false, null, it.DisplayTitle,
+                int i = _itemsGrid.Rows.Add(false, (object)BlankThumb, it.DisplayTitle,
                     it.AccountText(me), H.Gb(it.SizeBytes), it.StateText);
                 _itemsGrid.Rows[i].Tag = it;
             }
