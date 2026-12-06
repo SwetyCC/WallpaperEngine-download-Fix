@@ -60,14 +60,14 @@ CI 在干净的 `windows-latest` 上从源码重新编译，因此 Release 里�
 | 解析 | `Vdf` | VDF 块解析（括号深度） |
 | 环境 | `SteamEnv` | 找 Steam 根目录、库列表、账号 ID、进程控制 |
 | 检测 | `Scanner` `LoopDetector` | 扫描 + 归属判定 + 循环识别 |
-| 明细 | `ItemScanner` `ItemDeleter` `ItemsForm` `PreviewForm` | 逐条列出归属、预览、单条删除 |
+| 明细 | `ItemScanner` `ItemDeleter` `ItemConverter` `ConfirmListForm` `PreviewForm` | 缩略图列表、排序筛选、预览、转换、删除确认 |
 | 修复 | `Fixer` `FixReport` `ItemDeleteReport` | 备份、删条目、清标志、删暂存 |
 | 自测 | `SelfTest` `FixTest` | 无头诊断、离线修复测试 |
 | 绘图 | `Ui` | 圆角路径、混色、光晕、深色滚动条 |
 | 控件 | `BufferedTable` `GlassPanel` `GlassButton` `GlassPill` `GlassInput` `GlassSwitch` | 全自绘的液态玻璃控件 |
 | 配置 | `Prefs` | `doctor.cfg` 读写 |
 | 文本 | `Legal` | 关于 + 免责声明全文 |
-| 窗口 | `DeclForm` `MainForm` | 声明门禁、主界面与全部交互 |
+| 窗口 | `DeclForm` `MainForm` | 声明门禁；主界面内含「概览 / 壁纸明细」两页 |
 
 ---
 

@@ -152,15 +152,17 @@ namespace SteamWorkshopDoctor
                 {
                     Application.EnableVisualStyles();
                     Application.SetCompatibleTextRenderingDefault(false);
-                    ScanResult res = Scanner.Scan("", 431960);
-                    if (res.Findings.Count == 0) { Console.WriteLine("no findings"); return; }
 
-                    using (var f = new ItemsForm(res.Findings[0], res.AccountId, null))
+                    using (var f = new MainForm())
                     {
+                        f.SuppressAutoScan = true;
                         f.Show();
                         Application.DoEvents();
-                        System.Threading.Thread.Sleep(500);
+                        Console.WriteLine(f.HeadlessShowItems());
                         Application.DoEvents();
+                        System.Threading.Thread.Sleep(800);
+                        Application.DoEvents();
+
                         using (var bmp = new Bitmap(f.Width, f.Height))
                         {
                             f.DrawToBitmap(bmp, new Rectangle(0, 0, f.Width, f.Height));
@@ -1359,390 +1361,158 @@ namespace SteamWorkshopDoctor
     }
 
     // ==================================================================
-    //  壁纸明细窗口
+    //  批量操作确认清单（删除 / 转换前展示将影响哪些壁纸）
     // ==================================================================
 
-    internal sealed class ItemsForm : Form
+    internal sealed class ConfirmListForm : Form
     {
-        private readonly Finding _finding;
-        private readonly string _me;
-        private readonly Action _onChanged;
-
-        private readonly DataGridView _grid = new DataGridView();
-        private readonly ComboBox _filter = new ComboBox();
-        private readonly Label _summary = new Label();
-        private readonly GlassButton _btnPreview = new GlassButton();
-        private readonly GlassButton _btnFolder = new GlassButton();
-        private readonly GlassButton _btnDelete = new GlassButton { Primary = true };
-        private readonly GlassButton _btnClose = new GlassButton();
-        private readonly GlassPanel _card = new GlassPanel { Radius = 18, ShadowDepth = 12 };
-
-        private List<WorkshopItem> _items = new List<WorkshopItem>();
-
-        public ItemsForm(Finding f, string me, Action onChanged)
+        public ConfirmListForm(string title, string intro, IEnumerable<WorkshopItem> items,
+                               string me, string confirmText)
         {
-            _finding = f;
-            _me = me;
-            _onChanged = onChanged;
-
-            Text = "壁纸明细 - " + f.GameName + " (appid " + f.AppId + ")";
+            Text = title;
             StartPosition = FormStartPosition.CenterParent;
-            Size = new Size(1080, 720);
-            MinimumSize = new Size(820, 520);
-            BackColor = Ui.BgTop;
+            Size = new Size(860, 640);
+            MinimumSize = new Size(660, 460);
+            BackColor = Color.FromArgb(10, 17, 31);
             Font = new Font("Microsoft YaHei UI", 9F);
             DoubleBuffered = true;
-            SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint |
-                     ControlStyles.ResizeRedraw | ControlStyles.UserPaint, true);
+            MaximizeBox = false;
+            MinimizeBox = false;
+            ShowInTaskbar = false;
             KeyPreview = true;
-            KeyDown += (s, e) => { if (e.KeyCode == Keys.Escape) Close(); };
+            KeyDown += (s, e) => { if (e.KeyCode == Keys.Escape) DialogResult = DialogResult.Cancel; };
 
-            BuildGrid();
+            var list = items.ToList();
+            long total = list.Sum(x => x.SizeBytes);
 
-            var head = new Panel { Dock = DockStyle.Top, Height = 92, BackColor = Color.Transparent };
-
-            var caption = new Label
+            var head = new Label
             {
-                Text = "壁纸明细",
-                Font = new Font("Microsoft YaHei UI", 14F, FontStyle.Bold),
-                ForeColor = Ui.TextMain,
+                Text = title,
+                Font = new Font("Microsoft YaHei UI", 13F, FontStyle.Bold),
+                ForeColor = Color.FromArgb(232, 240, 252),
                 BackColor = Color.Transparent,
                 AutoSize = true,
-                Location = new Point(24, 16)
+                Location = new Point(26, 18)
             };
 
-            _summary.Location = new Point(26, 52);
-            _summary.AutoSize = true;
-            _summary.ForeColor = Ui.TextDim;
-            _summary.BackColor = Color.Transparent;
-            _summary.Font = new Font("Microsoft YaHei UI", 8.5F);
-
-            _filter.DropDownStyle = ComboBoxStyle.DropDownList;
-            _filter.Items.AddRange(new object[] { "全部条目", "仅他人订阅", "仅我的订阅", "仅已安装" });
-            _filter.SelectedIndex = 0;
-            _filter.Location = new Point(760, 24);
-            _filter.Size = new Size(150, 26);
-            _filter.SelectedIndexChanged += (s, e) => ApplyFilter();
-
-            var lblFilter = new Label
+            var desc = new Label
             {
-                Text = "筛选",
+                Text = intro,
+                ForeColor = Color.FromArgb(150, 168, 196),
+                BackColor = Color.Transparent,
                 AutoSize = true,
-                ForeColor = Ui.TextFaint,
+                MaximumSize = new Size(780, 0),
+                Location = new Point(28, 50)
+            };
+
+            var body = new TextBox
+            {
+                Multiline = true,
+                ReadOnly = true,
+                WordWrap = false,
+                ScrollBars = ScrollBars.Both,
+                BorderStyle = BorderStyle.FixedSingle,
+                BackColor = Color.FromArgb(14, 22, 38),
+                ForeColor = Color.FromArgb(206, 220, 240),
+                Font = new Font("Consolas", 9F),
+                Location = new Point(28, 96),
+                Size = new Size(796, 430),
+                Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right
+            };
+
+            var sb = new StringBuilder();
+            foreach (WorkshopItem it in list)
+            {
+                sb.AppendLine(string.Format("{0,-12}  {1,-14} {2,9}   {3}",
+                    it.Id, it.AccountText(me), H.Gb(it.SizeBytes), it.DisplayTitle));
+            }
+            body.Text = sb.ToString();
+            body.Select(0, 0);
+
+            var totalLabel = new Label
+            {
+                Text = string.Format("共 {0} 个，合计 {1}", list.Count, H.Gb(total)),
+                ForeColor = Color.FromArgb(255, 186, 84),
                 BackColor = Color.Transparent,
-                Location = new Point(720, 28)
+                AutoSize = true,
+                Location = new Point(28, 544),
+                Anchor = AnchorStyles.Bottom | AnchorStyles.Left
             };
 
-            head.Controls.Add(caption);
-            head.Controls.Add(_summary);
-            head.Controls.Add(lblFilter);
-            head.Controls.Add(_filter);
-
-            _btnPreview.Text = "预览";
-            _btnPreview.Size = new Size(96, 38);
-            _btnPreview.Margin = new Padding(0, 0, 10, 0);
-            _btnPreview.Click += (s, e) => DoPreview();
-
-            _btnFolder.Text = "打开所在文件夹";
-            _btnFolder.Size = new Size(140, 38);
-            _btnFolder.Margin = new Padding(0, 0, 10, 0);
-            _btnFolder.Click += (s, e) => DoOpenFolder();
-
-            _btnDelete.Text = "删除选中";
-            _btnDelete.Size = new Size(120, 38);
-            _btnDelete.Margin = new Padding(0, 0, 10, 0);
-            _btnDelete.Click += (s, e) => DoDelete();
-
-            _btnClose.Text = "关闭";
-            _btnClose.Size = new Size(96, 38);
-            _btnClose.Click += (s, e) => Close();
-
-            var buttons = new FlowLayoutPanel
+            var ok = new GlassButton
             {
-                Dock = DockStyle.Right,
-                Width = 500,
-                FlowDirection = FlowDirection.RightToLeft,
-                WrapContents = false,
-                BackColor = Color.Transparent,
-                Padding = new Padding(0, 8, 24, 8)
+                Text = confirmText,
+                Primary = true,
+                Size = new Size(160, 40),
+                Location = new Point(664, 536),
+                Anchor = AnchorStyles.Bottom | AnchorStyles.Right
             };
-            buttons.Controls.Add(_btnClose);
-            buttons.Controls.Add(_btnDelete);
-            buttons.Controls.Add(_btnFolder);
-            buttons.Controls.Add(_btnPreview);
+            ok.Click += (s, e) => { DialogResult = DialogResult.OK; };
 
-            var foot = new Panel { Dock = DockStyle.Bottom, Height = 58, BackColor = Color.Transparent };
-            foot.Controls.Add(buttons);
-
-            var gridHost = new Panel { Dock = DockStyle.Fill, Padding = new Padding(24, 0, 24, 0), BackColor = Color.Transparent };
-            gridHost.Controls.Add(_grid);
-
-            _card.Dock = DockStyle.Fill;
-            _card.Margin = new Padding(12);
-            _card.Controls.Add(gridHost);
-            _card.Controls.Add(foot);
-            _card.Controls.Add(head);
-
-            var outer = new Panel { Dock = DockStyle.Fill, Padding = new Padding(4) };
-            outer.Controls.Add(_card);
-            Controls.Add(outer);
-
-            Shown += (s, e) =>
+            var cancel = new GlassButton
             {
-                Reload();
-                Ui.DarkScroll(_grid.Handle);
-
-                // 滚动条子窗口要等内容撑开后才创建，延迟再刷一次主题
-                var themer = new System.Windows.Forms.Timer { Interval = 150 };
-                themer.Tick += (s2, e2) =>
-                {
-                    themer.Stop();
-                    themer.Dispose();
-                    Ui.DarkScroll(_grid.Handle);
-                };
-                themer.Start();
+                Text = "取消",
+                Size = new Size(110, 40),
+                Location = new Point(544, 536),
+                Anchor = AnchorStyles.Bottom | AnchorStyles.Right
             };
-        }
+            cancel.Click += (s, e) => { DialogResult = DialogResult.Cancel; };
 
-        private void BuildGrid()
-        {
-            _grid.Dock = DockStyle.Fill;
-            _grid.AllowUserToAddRows = false;
-            _grid.AllowUserToDeleteRows = false;
-            _grid.AllowUserToResizeRows = false;
-            _grid.RowHeadersVisible = false;
-            _grid.BorderStyle = BorderStyle.None;
-            _grid.BackgroundColor = Ui.GridBack;
-            _grid.GridColor = Ui.GridLine;
-            _grid.SelectionMode = DataGridViewSelectionMode.FullRowSelect;
-            _grid.MultiSelect = false;
-            _grid.AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill;
-            _grid.EnableHeadersVisualStyles = false;
-            _grid.ColumnHeadersHeightSizeMode = DataGridViewColumnHeadersHeightSizeMode.DisableResizing;
-            _grid.ColumnHeadersHeight = 36;
-            _grid.RowTemplate.Height = 32;
-
-            _grid.ColumnHeadersDefaultCellStyle.BackColor = Color.FromArgb(21, 28, 46);
-            _grid.ColumnHeadersDefaultCellStyle.ForeColor = Color.FromArgb(138, 158, 188);
-            _grid.ColumnHeadersDefaultCellStyle.Font = new Font("Microsoft YaHei UI", 8.5F, FontStyle.Bold);
-            _grid.DefaultCellStyle.BackColor = Ui.GridBack;
-            _grid.DefaultCellStyle.ForeColor = Color.FromArgb(224, 234, 248);
-            _grid.DefaultCellStyle.SelectionBackColor = Color.FromArgb(31, 47, 78);
-            _grid.DefaultCellStyle.SelectionForeColor = Color.White;
-            _grid.AlternatingRowsDefaultCellStyle.BackColor = Ui.GridAlt;
-
-            var chk = new DataGridViewCheckBoxColumn
-            {
-                Name = "chk",
-                HeaderText = "",
-                Width = 44,
-                MinimumWidth = 44,
-                AutoSizeMode = DataGridViewAutoSizeColumnMode.None,
-                Resizable = DataGridViewTriState.False
-            };
-            _grid.Columns.Add(chk);
-            AddCol("title", "名称", 40, 200);
-            AddCol("account", "归属账号", 16, 120);
-            AddCol("size", "大小", 8, 70);
-            AddCol("state", "状态", 9, 70);
-
-            _grid.CellDoubleClick += (s, e) => { if (e.RowIndex >= 0) DoPreview(); };
-        }
-
-        private void AddCol(string name, string header, int weight, int min)
-        {
-            var c = new DataGridViewTextBoxColumn();
-            c.Name = name;
-            c.HeaderText = header;
-            c.FillWeight = weight;
-            c.MinimumWidth = min;
-            c.ReadOnly = true;
-            c.SortMode = DataGridViewColumnSortMode.NotSortable;
-            _grid.Columns.Add(c);
-        }
-
-        private void Reload()
-        {
-            _items = ItemScanner.Scan(_finding);
-            ApplyFilter();
-        }
-
-        private void ApplyFilter()
-        {
-            List<WorkshopItem> rows;
-
-            switch (_filter.SelectedIndex)
-            {
-                case 1:
-                    rows = _items.Where(x => !x.IsMine(_me) && !string.IsNullOrEmpty(x.SubscribedBy)).ToList();
-                    break;
-                case 2:
-                    rows = _items.Where(x => x.IsMine(_me)).ToList();
-                    break;
-                case 3:
-                    rows = _items.Where(x => x.OnDisk).ToList();
-                    break;
-                default:
-                    rows = _items;
-                    break;
-            }
-
-            _grid.Rows.Clear();
-            foreach (WorkshopItem it in rows)
-            {
-                int i = _grid.Rows.Add(false, it.DisplayTitle, it.AccountText(_me),
-                                       H.Gb(it.SizeBytes), it.StateText);
-                _grid.Rows[i].Tag = it;
-
-                if (!it.IsMine(_me) && !string.IsNullOrEmpty(it.SubscribedBy))
-                    _grid.Rows[i].Cells["account"].Style.ForeColor = Ui.Danger;
-            }
-
-            long total = rows.Sum(x => x.SizeBytes);
-            int foreign = rows.Count(x => !x.IsMine(_me) && !string.IsNullOrEmpty(x.SubscribedBy));
-
-            _summary.Text = string.Format("{0} 个条目，共 {1}，其中他人订阅 {2} 个 · 双击任意一行可预览",
-                rows.Count, H.Gb(total), foreign);
-        }
-
-        private WorkshopItem Current()
-        {
-            if (_grid.CurrentRow == null) return null;
-            return _grid.CurrentRow.Tag as WorkshopItem;
-        }
-
-        private List<WorkshopItem> Checked()
-        {
-            var list = new List<WorkshopItem>();
-            foreach (DataGridViewRow r in _grid.Rows)
-            {
-                object v = r.Cells["chk"].Value;
-                if (v is bool && (bool)v && r.Tag is WorkshopItem) list.Add((WorkshopItem)r.Tag);
-            }
-            return list;
-        }
-
-        private void DoPreview()
-        {
-            WorkshopItem it = Current();
-            if (it == null) { MessageBox.Show(this, "请先选中一行。", "预览"); return; }
-
-            if (string.IsNullOrEmpty(it.PreviewPath))
-            {
-                MessageBox.Show(this, "这个条目没有预览图。\n\n通常是因为它还没下载完成，磁盘上没有它的目录。",
-                    "无预览", MessageBoxButtons.OK, MessageBoxIcon.Information);
-                return;
-            }
-
-            using (var pv = new PreviewForm(it, _me))
-                pv.ShowDialog(this);
-        }
-
-        private void DoOpenFolder()
-        {
-            WorkshopItem it = Current();
-            if (it == null) { MessageBox.Show(this, "请先选中一行。", "打开文件夹"); return; }
-
-            if (!it.OnDisk)
-            {
-                MessageBox.Show(this, "磁盘上没有这个条目的目录。\n\n路径:\n" + it.Folder,
-                    "目录不存在", MessageBoxButtons.OK, MessageBoxIcon.Information);
-                return;
-            }
-
-            try
-            {
-                Process.Start(new ProcessStartInfo { FileName = it.Folder, UseShellExecute = true });
-            }
-            catch (Exception ex)
-            {
-                try { Clipboard.SetText(it.Folder); } catch { }
-                MessageBox.Show(this,
-                    "无法打开资源管理器：" + ex.Message + "\n\n路径已复制到剪贴板：\n" + it.Folder,
-                    "打开失败", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-            }
-        }
-
-        private void DoDelete()
-        {
-            List<WorkshopItem> sel = Checked();
-            if (sel.Count == 0)
-            {
-                MessageBox.Show(this, "请先在左侧勾选要删除的条目。", "没有选中", MessageBoxButtons.OK, MessageBoxIcon.Information);
-                return;
-            }
-
-            long bytes = sel.Sum(x => x.SizeBytes);
-            string msg = string.Format(
-                "将删除 {0} 个条目：\n\n" +
-                "  • 从 acf 中移除它们的所有记录\n" +
-                "  • 删除磁盘上的 content 目录（如果存在）\n" +
-                "  • 预计释放 {1}\n\n" +
-                "注意：这只删本地内容。如果订阅还在服务器上（尤其是你自己的账号），\n" +
-                "Steam 下次启动可能会重新下载它。\n\n继续吗？",
-                sel.Count, H.Gb(bytes));
-
-            if (MessageBox.Show(this, msg, "确认删除", MessageBoxButtons.YesNo,
-                    MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes)
-                return;
-
-            if (SteamEnv.IsSteamRunning())
-            {
-                if (MessageBox.Show(this, "Steam 正在运行，删除可能失败。\n要先关闭 Steam 吗？",
-                        "Steam 正在运行", MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes)
-                {
-                    if (!SteamEnv.ShutdownSteam(20000))
-                    {
-                        MessageBox.Show(this, "无法关闭 Steam，请手动退出后重试。", "需要关闭 Steam",
-                            MessageBoxButtons.OK, MessageBoxIcon.Error);
-                        return;
-                    }
-                    System.Threading.Thread.Sleep(1200);
-                }
-            }
-
-            try
-            {
-                ItemDeleteReport rep = ItemDeleter.Delete(_finding, sel, m => { });
-                Reload();
-                if (_onChanged != null) _onChanged();
-
-                MessageBox.Show(this,
-                    string.Format("完成。\n\n移除记录：{0} 条\n删除目录：{1} 个\n释放空间：{2}{3}",
-                        rep.EntriesRemoved, rep.FoldersDeleted, H.Gb(rep.BytesFreed),
-                        rep.Errors.Count > 0 ? "\n\n有 " + rep.Errors.Count + " 个目录删除失败（可能被占用）" : ""),
-                    "删除完成", MessageBoxButtons.OK, MessageBoxIcon.Information);
-            }
-            catch (Exception ex)
-            {
-                MessageBox.Show(this, "删除失败：" + ex.Message, "出错了", MessageBoxButtons.OK, MessageBoxIcon.Error);
-            }
-        }
-
-        protected override void OnPaintBackground(PaintEventArgs e)
-        {
-            var r = ClientRectangle;
-            if (r.Width <= 0 || r.Height <= 0) return;
-
-            using (var lg = new LinearGradientBrush(r, Ui.BgTop, Ui.BgBottom, 105f))
-                e.Graphics.FillRectangle(lg, r);
-
-            e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-            Ui.Glow(e.Graphics, (int)(r.Width * 0.10), (int)(r.Height * 0.02), 380, Color.FromArgb(90, 70, 150));
-            Ui.Glow(e.Graphics, (int)(r.Width * 0.95), (int)(r.Height * 0.98), 400, Color.FromArgb(110, 55, 130));
+            Controls.Add(head);
+            Controls.Add(desc);
+            Controls.Add(body);
+            Controls.Add(totalLabel);
+            Controls.Add(ok);
+            Controls.Add(cancel);
         }
     }
 
+    // ==================================================================
+    //  把他人条目转换为当前账号（仅本地记录层面）
+    // ==================================================================
+
+    internal static class ItemConverter
+    {
+        public static int ConvertTo(Finding f, IList<WorkshopItem> items, string me, out string backup)
+        {
+            var ids = new HashSet<string>(items.Select(i => i.Id));
+            string nl;
+            string[] lines = Vdf.SplitLines(File.ReadAllText(f.AcfPath), out nl);
+
+            var targets = Vdf.ParseBlocks(lines, "WorkshopItemDetails")
+                .Where(b => ids.Contains(b.Id)).ToList();
+
+            backup = f.AcfPath + "." + DateTime.Now.ToString("yyyyMMdd_HHmmss") + ".bak";
+            File.Copy(f.AcfPath, backup, true);
+
+            int changed = 0;
+            foreach (VdfBlock b in targets)
+            {
+                for (int i = b.Start; i <= b.End; i++)
+                {
+                    if (!Regex.IsMatch(lines[i], "\"subscribedby\"\\s+\"\\d+\"")) continue;
+                    lines[i] = Regex.Replace(lines[i],
+                        "(\"subscribedby\"\\s+)\"\\d+\"", "$1\"" + me + "\"");
+                    changed++;
+                }
+            }
+
+            if (changed > 0)
+                File.WriteAllText(f.AcfPath, string.Join(nl, lines), new UTF8Encoding(false));
+
+            return changed;
+        }
+    }
     // ==================================================================
     //  液态玻璃风格基础控件
     // ==================================================================
 
     internal static class Ui
     {
-        public static readonly Color BgTop      = Color.FromArgb(8, 12, 23);
-        public static readonly Color BgBottom   = Color.FromArgb(18, 27, 48);
-        public static readonly Color CardFill   = Color.FromArgb(236, 17, 23, 39);
-        public static readonly Color CardFill2  = Color.FromArgb(214, 13, 18, 31);
+        public static readonly Color BgTop      = Color.FromArgb(10, 17, 31);
+        public static readonly Color BgBottom   = Color.FromArgb(10, 17, 31);
+        public static readonly Color CardFill   = Color.FromArgb(18, 28, 47);
+        public static readonly Color CardFill2  = Color.FromArgb(18, 28, 47);
         public static readonly Color Stroke     = Color.FromArgb(44, 150, 185, 235);
         public static readonly Color StrokeTop  = Color.FromArgb(78, 190, 215, 255);
         public static readonly Color TextMain   = Color.FromArgb(234, 241, 252);
@@ -1830,15 +1600,15 @@ namespace SteamWorkshopDoctor
         }
     }
 
-    /// <summary>圆角半透明玻璃卡片：外阴影 + 渐变填充 + 顶部高光 + 亮边</summary>
+    /// <summary>扁平卡片：纯色填充 + 细边框</summary>
     internal class GlassPanel : Panel
     {
-        public int Radius = 18;
-        public int ShadowDepth = 14;
-        public bool ShowSheen = true;
-        public Color FillTop = Color.FromArgb(150, 24, 33, 55);
-        public Color FillBottom = Color.FromArgb(116, 11, 16, 30);
-        public Color BorderColor = Color.FromArgb(74, 168, 198, 242);
+        public int Radius = 8;
+        public int ShadowDepth = 10;
+        public bool ShowSheen = false;
+        public Color FillTop = Color.FromArgb(18, 28, 47);
+        public Color FillBottom = Color.FromArgb(18, 28, 47);
+        public Color BorderColor = Color.FromArgb(42, 61, 96);
 
         public GlassPanel()
         {
@@ -1852,118 +1622,30 @@ namespace SteamWorkshopDoctor
         {
             Graphics g = e.Graphics;
             g.SmoothingMode = SmoothingMode.AntiAlias;
-            g.PixelOffsetMode = PixelOffsetMode.HighQuality;
 
             int m = ShadowDepth;
             var inner = new Rectangle(m, m, Width - m * 2 - 1, Height - m * 2 - 1);
             if (inner.Width <= 4 || inner.Height <= 4) return;
 
-            // 外阴影（多层模拟柔和阴影）
-            for (int i = 3; i >= 1; i--)
-            {
-                var sr = new Rectangle(inner.X - i * 2, inner.Y - i + 4, inner.Width + i * 4, inner.Height + i * 3);
-                if (sr.Width <= 2 || sr.Height <= 2) continue;
-                using (var sp = Ui.Round(sr, Radius + i * 2))
-                using (var sb = new SolidBrush(Color.FromArgb(14 + i * 8, 0, 0, 0)))
-                    g.FillPath(sb, sp);
-            }
-
             using (var path = Ui.Round(inner, Radius))
             {
-                // 主体填充
-                using (var lg = new LinearGradientBrush(inner, FillTop, FillBottom, 90f))
-                    g.FillPath(lg, path);
-
-                var region = g.Save();
-                g.SetClip(path);
-
-                if (ShowSheen)
-                {
-                    // 1) 顶部冷凝雾气
-                    var sheen = new Rectangle(inner.X, inner.Y, inner.Width, Math.Max(10, inner.Height / 2));
-                    using (var lg2 = new LinearGradientBrush(sheen,
-                        Color.FromArgb(54, 255, 255, 255), Color.FromArgb(0, 255, 255, 255), 90f))
-                    {
-                        g.FillRectangle(lg2, sheen);
-                    }
-
-                    // 2) 左上角镜面泛光（外扩 + 内聚两层）
-                    using (var b = new SolidBrush(Color.FromArgb(17, 255, 255, 255)))
-                        g.FillEllipse(b, inner.X - 70, inner.Y - 100, 340, 170);
-                    using (var b2 = new SolidBrush(Color.FromArgb(11, 255, 255, 255)))
-                        g.FillEllipse(b2, inner.X - 20, inner.Y - 56, 190, 96);
-
-                    // 3) 斜向流光带（两端透明，中间一道浅光）
-                    var streak = new Rectangle(inner.X - inner.Width / 3, inner.Y - inner.Height / 2,
-                                               inner.Width, inner.Height * 2);
-                    using (var lg3 = new LinearGradientBrush(streak, Color.White, Color.White, 22f))
-                    {
-                        var cb = new ColorBlend(4);
-                        cb.Colors = new[]
-                        {
-                            Color.FromArgb(0, 255, 255, 255),
-                            Color.FromArgb(15, 255, 255, 255),
-                            Color.FromArgb(0, 255, 255, 255),
-                            Color.FromArgb(0, 255, 255, 255)
-                        };
-                        cb.Positions = new[] { 0f, 0.30f, 0.44f, 1f };
-                        lg3.InterpolationColors = cb;
-                        g.FillRectangle(lg3, streak);
-                    }
-
-                    // 4) 底部内阴影，做出玻璃厚度
-                    var foot = new Rectangle(inner.X, inner.Bottom - inner.Height / 3,
-                                             inner.Width, inner.Height / 3);
-                    using (var lg4 = new LinearGradientBrush(foot,
-                        Color.FromArgb(0, 0, 0, 0), Color.FromArgb(52, 0, 0, 0), 90f))
-                        g.FillRectangle(lg4, foot);
-                }
-
-                g.Restore(region);
-
-                // 棱边：左上受光亮、右下背光暗
-                using (var lb = new LinearGradientBrush(
-                    new Rectangle(inner.X, inner.Y, Math.Max(2, inner.Width), Math.Max(2, inner.Height)),
-                    Color.FromArgb(158, 236, 246, 255),
-                    Color.FromArgb(22, 118, 158, 220), 45f))
-                using (var pen = new Pen(lb, 1.2f))
+                using (var b = new SolidBrush(FillTop))
+                    g.FillPath(b, path);
+                using (var pen = new Pen(BorderColor, 1f))
                     g.DrawPath(pen, path);
-
-                // 顶部亮棱：两端淡出，中间最亮
-                var topRect = new Rectangle(inner.X + Radius, inner.Y + 1,
-                                            Math.Max(4, inner.Width - Radius * 2), 1);
-                using (var lgTop = new LinearGradientBrush(topRect, Color.White, Color.White, 0f))
-                {
-                    var cb2 = new ColorBlend(3);
-                    cb2.Colors = new[]
-                    {
-                        Color.FromArgb(0, 255, 255, 255),
-                        Color.FromArgb(118, 255, 255, 255),
-                        Color.FromArgb(0, 255, 255, 255)
-                    };
-                    cb2.Positions = new[] { 0f, 0.5f, 1f };
-                    lgTop.InterpolationColors = cb2;
-                    g.FillRectangle(lgTop, topRect);
-                }
-
-
             }
 
-            // 触发 Paint 事件，让外部叠加绘制（状态圆点等）生效
             base.OnPaint(e);
         }
     }
-
-    /// <summary>圆角按钮，带悬停发光动画</summary>
+    /// <summary>扁平按钮：统一矩形</summary>
     internal class GlassButton : Control
     {
         public bool Primary;
-        public Color AccentTint = Ui.Accent;
-        private readonly System.Windows.Forms.Timer _anim =
-            new System.Windows.Forms.Timer { Interval = 16 };
-        private float _hover;
+        public Color AccentTint = Color.FromArgb(62, 112, 200);
+
+        private bool _hot;
         private bool _down;
-        private bool _target;
 
         public GlassButton()
         {
@@ -1974,15 +1656,9 @@ namespace SteamWorkshopDoctor
             Cursor = Cursors.Hand;
             Font = new Font("Microsoft YaHei UI", 9.5F, FontStyle.Bold);
             TabStop = true;
-            _anim.Tick += (s, e) =>
-            {
-                float target = _target ? 1f : 0f;
-                _hover += (target - _hover) * 0.22f;
-                if (Math.Abs(target - _hover) < 0.01f) { _hover = target; _anim.Stop(); }
-                Invalidate();
-            };
-            MouseEnter += (s, e) => { _target = true; _anim.Start(); };
-            MouseLeave += (s, e) => { _target = false; _down = false; _anim.Start(); };
+
+            MouseEnter += (s, e) => { _hot = true; Invalidate(); };
+            MouseLeave += (s, e) => { _hot = false; _down = false; Invalidate(); };
             MouseDown += (s, e) => { _down = true; Invalidate(); };
             MouseUp += (s, e) => { _down = false; Invalidate(); };
         }
@@ -1990,64 +1666,42 @@ namespace SteamWorkshopDoctor
         protected override void OnPaint(PaintEventArgs e)
         {
             Graphics g = e.Graphics;
-            g.SmoothingMode = SmoothingMode.AntiAlias;
-            var r = new Rectangle(1, 1, Width - 3, Height - 3);
+            var r = new Rectangle(0, 0, Width - 1, Height - 1);
             if (r.Width <= 2 || r.Height <= 2) return;
 
-            int rad = Math.Min(14, r.Height / 2);
+            Color fill, border, text;
 
-            if (_hover > 0.02f)
+            if (Primary)
             {
-                using (var gp = Ui.Round(new Rectangle(r.X - 2, r.Y - 1, r.Width + 4, r.Height + 4), rad + 2))
-                using (var gb = new SolidBrush(Color.FromArgb((int)(46 * _hover), AccentTint)))
-                    g.FillPath(gb, gp);
+                fill = _down ? Color.FromArgb(38, 78, 150)
+                     : (_hot ? Color.FromArgb(58, 108, 196) : Color.FromArgb(45, 90, 172));
+                border = Color.FromArgb(78, 128, 214);
+                text = Color.White;
+            }
+            else
+            {
+                fill = _down ? Color.FromArgb(27, 41, 66)
+                     : (_hot ? Color.FromArgb(34, 50, 80) : Color.FromArgb(21, 33, 54));
+                border = Color.FromArgb(_hot ? 84 : 52, 62, 90, 140);
+                text = Color.FromArgb(226, 236, 250);
             }
 
-            using (var path = Ui.Round(r, rad))
-            {
-                if (Primary)
-                {
-                    Color c1 = Blend(AccentTint, Color.White, 0.12f + 0.12f * _hover);
-                    Color c2 = Blend(Ui.AccentDeep, Color.Black, 0.10f + 0.08f * _hover);
-                    if (_down) { c1 = Blend(c1, Color.Black, 0.12f); c2 = Blend(c2, Color.Black, 0.12f); }
-                    using (var lg = new LinearGradientBrush(r, c1, c2, 90f))
-                        g.FillPath(lg, path);
-                }
-                else
-                {
-                    int a = 20 + (int)(16 * _hover);
-                    using (var b = new SolidBrush(Color.FromArgb(a, 255, 255, 255)))
-                        g.FillPath(b, path);
-                }
+            using (var b = new SolidBrush(fill))
+                g.FillRectangle(b, r);
+            using (var pen = new Pen(border, 1f))
+                g.DrawRectangle(pen, r);
 
-                using (var pen = new Pen(Color.FromArgb(Primary ? 90 : 52 + (int)(40 * _hover),
-                                                        Primary ? 255 : 200, 220, 255), 1f))
-                    g.DrawPath(pen, path);
-            }
-
-            Color fg = Primary ? Color.White : Blend(Ui.TextMain, Color.White, 0.25f * _hover);
-            TextRenderer.DrawText(g, Text, Font, r, fg,
+            TextRenderer.DrawText(g, Text, Font, r, text,
                 TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
 
-            if (Focused)
+            if (Focused && ShowFocusCues)
             {
-                using (var pen = new Pen(Color.FromArgb(110, AccentTint), 1f))
-                using (var fp = Ui.Round(new Rectangle(r.X + 2, r.Y + 2, r.Width - 4, r.Height - 4), Math.Max(4, rad - 2)))
-                    g.DrawPath(pen, fp);
+                var fr = new Rectangle(r.X + 3, r.Y + 3, Math.Max(2, r.Width - 6), Math.Max(2, r.Height - 6));
+                using (var pen = new Pen(Color.FromArgb(120, 90, 150, 235), 1f))
+                    g.DrawRectangle(pen, fr);
             }
         }
-
-        internal static Color Blend(Color a, Color b, float t)
-        {
-            if (t < 0) t = 0; if (t > 1) t = 1;
-            return Color.FromArgb(
-                (int)(a.A + (b.A - a.A) * t),
-                (int)(a.R + (b.R - a.R) * t),
-                (int)(a.G + (b.G - a.G) * t),
-                (int)(a.B + (b.B - a.B) * t));
-        }
     }
-
     /// <summary>圆角小标签，用于顶部指标</summary>
     internal class GlassPill : Control
     {
@@ -2301,11 +1955,11 @@ namespace SteamWorkshopDoctor
     internal static class Legal
     {
         public const string AboutText =
-            "WallpaperEngine-download-Fix  v2.2\r\n" +
+            "WallpaperEngine-download-Fix  v2.3\r\n" +
             "检测并清理 Steam 共享库中「其他账号的创意工坊订阅」被当前账号反复下载的问题。\r\n" +
             "单文件、不联网、无遥测。\r\n\r\n" +
-            "壁纸明细：逐条列出每个壁纸的名称、归属账号、大小与状态，\r\n" +
-            "支持预览、打开所在文件夹、按条目删除（删除前自动备份 acf）。\r\n\r\n" +
+            "壁纸明细：独立页面，带缩略图，可按大小 / 名称 / 归属账号排序，\r\n" +
+            "支持预览、打开文件夹、转换为我的、一键删除他人壁纸（双重确认 + 自动备份）。\r\n\r\n" +
             "检测原理：读取 libraryfolders.vdf 定位所有 Steam 库，解析每个 appworkshop_<appid>.acf，\r\n" +
             "取「未安装」且 subscribedby ≠ 当前账号 的条目，并用 content_log.txt 判断是否陷入循环修复。";
 
@@ -2507,8 +2161,6 @@ namespace SteamWorkshopDoctor
                 e.Graphics.FillRectangle(lg, r);
 
             e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-            Ui.Glow(e.Graphics, (int)(r.Width * 0.10), (int)(r.Height * 0.04), 360, Color.FromArgb(90, 70, 150));
-            Ui.Glow(e.Graphics, (int)(r.Width * 0.95), (int)(r.Height * 0.95), 380, Color.FromArgb(110, 55, 130));
         }
     }
 
@@ -2552,6 +2204,29 @@ namespace SteamWorkshopDoctor
         private readonly System.Windows.Forms.Timer _toast =
             new System.Windows.Forms.Timer { Interval = 1600 };
 
+        // ---- 页面容器 ----
+        private readonly Panel _pageHost = new Panel();
+        private readonly BufferedTable _overviewPage = new BufferedTable();
+        private readonly BufferedTable _itemsPage = new BufferedTable();
+
+        // ---- 壁纸明细页 ----
+        private readonly DataGridView _itemsGrid = new DataGridView();
+        private readonly ComboBox _itemFilter = new ComboBox();
+        private readonly ComboBox _itemSort = new ComboBox();
+        private readonly Label _itemsTitle = new Label();
+        private readonly Label _itemsSummary = new Label();
+        private readonly GlassButton _btnBack = new GlassButton();
+        private readonly GlassButton _btnItemPreview = new GlassButton();
+        private readonly GlassButton _btnItemFolder = new GlassButton();
+        private readonly GlassButton _btnItemConvert = new GlassButton();
+        private readonly GlassButton _btnItemDelete = new GlassButton();
+        private readonly GlassButton _btnItemDeleteForeign = new GlassButton { Primary = true };
+
+        private List<WorkshopItem> _items = new List<WorkshopItem>();
+        private readonly Dictionary<string, Image> _thumbs = new Dictionary<string, Image>();
+        private Finding _itemsFinding;
+        private bool _itemsChanged;
+
         private readonly List<string> _lastBackups = new List<string>();
         private Color _dotColor = Ui.TextFaint;
         public bool SuppressAutoScan;
@@ -2576,18 +2251,35 @@ namespace SteamWorkshopDoctor
             BuildHero();
             BuildList();
             BuildFooter();
+            BuildItemsPage();
+
+            // 概览页：顶部状态 + 列表 + 日志/操作
+            _overviewPage.Dock = DockStyle.Fill;
+            _overviewPage.ColumnCount = 1;
+            _overviewPage.RowCount = 3;
+            _overviewPage.Padding = new Padding(18, 16, 18, 14);
+            _overviewPage.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
+            _overviewPage.RowStyles.Add(new RowStyle(SizeType.Absolute, 176F));
+            _overviewPage.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
+            _overviewPage.RowStyles.Add(new RowStyle(SizeType.Absolute, 254F));
+            _overviewPage.Controls.Add(_heroCard, 0, 0);
+            _overviewPage.Controls.Add(_listCard, 0, 1);
+            _overviewPage.Controls.Add(_footer, 0, 2);
+
+            _itemsPage.Dock = DockStyle.Fill;
+            _itemsPage.Visible = false;
+
+            _pageHost.Dock = DockStyle.Fill;
+            _pageHost.Controls.Add(_itemsPage);
+            _pageHost.Controls.Add(_overviewPage);
 
             _root.Dock = DockStyle.Fill;
             _root.ColumnCount = 1;
-            _root.RowCount = 3;
-            _root.Padding = new Padding(18, 16, 18, 14);
+            _root.RowCount = 1;
+            _root.Padding = new Padding(0);
             _root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
-            _root.RowStyles.Add(new RowStyle(SizeType.Absolute, 176F));
             _root.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
-            _root.RowStyles.Add(new RowStyle(SizeType.Absolute, 254F));
-            _root.Controls.Add(_heroCard, 0, 0);
-            _root.Controls.Add(_listCard, 0, 1);
-            _root.Controls.Add(_footer, 0, 2);
+            _root.Controls.Add(_pageHost, 0, 0);
             Controls.Add(_root);
 
             Shown += (s, e) => { if (!SuppressAutoScan) RunScan(); };
@@ -2616,9 +2308,6 @@ namespace SteamWorkshopDoctor
                 e.Graphics.FillRectangle(lg, r);
 
             e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-            Ui.Glow(e.Graphics, (int)(r.Width * 0.12), (int)(r.Height * 0.02), 420, Color.FromArgb(90, 70, 150));
-            Ui.Glow(e.Graphics, (int)(r.Width * 0.95), (int)(r.Height * 0.10), 400, Color.FromArgb(90, 120, 200));
-            Ui.Glow(e.Graphics, (int)(r.Width * 0.72), (int)(r.Height * 1.02), 480, Color.FromArgb(110, 55, 130));
         }
 
         // ---------------- 顶部 ----------------
@@ -2675,13 +2364,14 @@ namespace SteamWorkshopDoctor
                 Dock = DockStyle.Right,
                 Width = 408,
                 ColumnCount = 1,
-                RowCount = 2,
+                RowCount = 3,
                 BackColor = Color.Transparent,
-                Padding = new Padding(0, 30, 10, 0)
+                Padding = new Padding(0, 28, 24, 0)
             };
             right.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
             right.RowStyles.Add(new RowStyle(SizeType.Absolute, 40F));
             right.RowStyles.Add(new RowStyle(SizeType.Absolute, 38F));
+            right.RowStyles.Add(new RowStyle(SizeType.Absolute, 46F));
 
             var scopeRow = new FlowLayoutPanel
             {
@@ -2733,8 +2423,18 @@ namespace SteamWorkshopDoctor
             accRow.Controls.Add(_account);
             accRow.Controls.Add(lblAcc);
 
+            _btnItems.Text = "查看壁纸明细 →";
+            _btnItems.Primary = true;
+            _btnItems.Dock = DockStyle.Fill;
+            _btnItems.Margin = new Padding(0, 8, 0, 0);
+            _btnItems.Click += (s, e) => OpenItems();
+
+            var itemsRow = new Panel { Dock = DockStyle.Fill, BackColor = Color.Transparent };
+            itemsRow.Controls.Add(_btnItems);
+
             right.Controls.Add(scopeRow, 0, 0);
             right.Controls.Add(accRow, 0, 1);
+            right.Controls.Add(itemsRow, 0, 2);
 
             _heroCard.Controls.Add(right);
             _heroCard.Controls.Add(_heroCaption);
@@ -2748,7 +2448,6 @@ namespace SteamWorkshopDoctor
                 var g = e.Graphics;
                 g.SmoothingMode = SmoothingMode.AntiAlias;
                 int cx = 24, cy = 56;
-                Ui.Glow(g, cx, cy, 18, Color.FromArgb(180, _dotColor));
                 using (var b = new SolidBrush(_dotColor))
                     g.FillEllipse(b, cx - 5, cy - 5, 10, 10);
                 using (var pen = new Pen(Color.FromArgb(110, 255, 255, 255), 1f))
@@ -3020,47 +2719,40 @@ namespace SteamWorkshopDoctor
             _btnAbout.Text = "关于 / 免责声明";
             _btnAbout.Click += (s, e) => ShowAbout();
 
-            _btnItems.Text = "壁纸明细";
-            _btnItems.Click += (s, e) => OpenItems();
-
             var stack = new TableLayoutPanel
             {
                 ColumnCount = 1,
-                RowCount = 6,
-                Location = new Point(26, 44),
+                RowCount = 5,
+                Location = new Point(26, 48),
                 BackColor = Color.Transparent
             };
             stack.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
-            stack.RowStyles.Add(new RowStyle(SizeType.Absolute, 46F));
-            stack.RowStyles.Add(new RowStyle(SizeType.Absolute, 34F));
-            stack.RowStyles.Add(new RowStyle(SizeType.Absolute, 34F));
-            stack.RowStyles.Add(new RowStyle(SizeType.Absolute, 34F));
-            stack.RowStyles.Add(new RowStyle(SizeType.Absolute, 34F));
+            stack.RowStyles.Add(new RowStyle(SizeType.Absolute, 50F));
+            stack.RowStyles.Add(new RowStyle(SizeType.Absolute, 38F));
+            stack.RowStyles.Add(new RowStyle(SizeType.Absolute, 38F));
+            stack.RowStyles.Add(new RowStyle(SizeType.Absolute, 38F));
             stack.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
 
             _btnFix.Dock = DockStyle.Fill;
-            _btnItems.Dock = DockStyle.Fill;
             _btnCopy.Dock = DockStyle.Fill;
             _btnDir.Dock = DockStyle.Fill;
             _btnAbout.Dock = DockStyle.Fill;
-            _btnFix.Margin = new Padding(0, 0, 0, 6);
-            _btnItems.Margin = new Padding(0, 0, 0, 6);
-            _btnCopy.Margin = new Padding(0, 0, 0, 6);
-            _btnDir.Margin = new Padding(0, 0, 0, 6);
+            _btnFix.Margin = new Padding(0, 0, 0, 8);
+            _btnCopy.Margin = new Padding(0, 0, 0, 8);
+            _btnDir.Margin = new Padding(0, 0, 0, 8);
             _btnAbout.Margin = new Padding(0, 0, 0, 0);
 
             stack.Controls.Add(_btnFix, 0, 0);
-            stack.Controls.Add(_btnItems, 0, 1);
-            stack.Controls.Add(_btnCopy, 0, 2);
-            stack.Controls.Add(_btnDir, 0, 3);
-            stack.Controls.Add(_btnAbout, 0, 4);
+            stack.Controls.Add(_btnCopy, 0, 1);
+            stack.Controls.Add(_btnDir, 0, 2);
+            stack.Controls.Add(_btnAbout, 0, 3);
 
             _actionCard.Controls.Add(_actionCaption);
             _actionCard.Controls.Add(stack);
             _actionCard.Resize += (s, e) =>
             {
                 stack.Width = Math.Max(80, _actionCard.Width - 52);
-                stack.Height = Math.Max(150, _actionCard.Height - 58);
+                stack.Height = Math.Max(140, _actionCard.Height - 72);
             };
 
             _footer.Controls.Add(_logCard, 0, 0);
@@ -3538,26 +3230,587 @@ namespace SteamWorkshopDoctor
             }
         }
 
+        // ---------------- 壁纸明细页 ----------------
+
+        private void BuildItemsPage()
+        {
+            _itemsPage.ColumnCount = 1;
+            _itemsPage.RowCount = 3;
+            _itemsPage.Padding = new Padding(18, 16, 18, 14);
+            _itemsPage.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
+            _itemsPage.RowStyles.Add(new RowStyle(SizeType.Absolute, 96F));
+            _itemsPage.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
+            _itemsPage.RowStyles.Add(new RowStyle(SizeType.Absolute, 64F));
+
+            // 顶部：返回 + 标题 + 筛选/排序
+            var head = new Panel { Dock = DockStyle.Fill, BackColor = Color.Transparent };
+
+            _btnBack.Text = "← 返回概览";
+            _btnBack.Size = new Size(120, 34);
+            _btnBack.Location = new Point(0, 22);
+            _btnBack.Click += (s, e) => BackToOverview();
+            head.Controls.Add(_btnBack);
+
+            _itemsTitle.Text = "壁纸明细";
+            _itemsTitle.Font = new Font("Microsoft YaHei UI", 15F, FontStyle.Bold);
+            _itemsTitle.ForeColor = Ui.TextMain;
+            _itemsTitle.BackColor = Color.Transparent;
+            _itemsTitle.AutoSize = true;
+            _itemsTitle.Location = new Point(140, 14);
+
+            _itemsSummary.Text = "";
+            _itemsSummary.Font = new Font("Microsoft YaHei UI", 8.5F);
+            _itemsSummary.ForeColor = Ui.TextDim;
+            _itemsSummary.BackColor = Color.Transparent;
+            _itemsSummary.AutoSize = true;
+            _itemsSummary.Location = new Point(142, 52);
+
+            head.Controls.Add(_itemsTitle);
+            head.Controls.Add(_itemsSummary);
+
+            var filters = new TableLayoutPanel
+            {
+                Dock = DockStyle.Right,
+                Width = 420,
+                ColumnCount = 2,
+                RowCount = 2,
+                BackColor = Color.Transparent,
+                Padding = new Padding(0, 16, 0, 0)
+            };
+            filters.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50F));
+            filters.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50F));
+            filters.RowStyles.Add(new RowStyle(SizeType.Absolute, 20F));
+            filters.RowStyles.Add(new RowStyle(SizeType.Absolute, 32F));
+
+            var l1 = new Label { Text = "筛选", ForeColor = Ui.TextFaint, BackColor = Color.Transparent, AutoSize = true, Margin = new Padding(0, 0, 0, 0) };
+            var l2 = new Label { Text = "排序", ForeColor = Ui.TextFaint, BackColor = Color.Transparent, AutoSize = true, Margin = new Padding(8, 0, 0, 0) };
+
+            _itemFilter.DropDownStyle = ComboBoxStyle.DropDownList;
+            _itemFilter.FlatStyle = FlatStyle.Flat;
+            _itemFilter.Items.AddRange(new object[] { "全部条目", "仅他人订阅", "仅我的订阅", "仅已安装" });
+            _itemFilter.SelectedIndex = 0;
+            _itemFilter.Dock = DockStyle.Fill;
+            _itemFilter.Margin = new Padding(0, 4, 8, 0);
+            _itemFilter.SelectedIndexChanged += (s, e) => ApplyItemsFilter();
+
+            _itemSort.DropDownStyle = ComboBoxStyle.DropDownList;
+            _itemSort.FlatStyle = FlatStyle.Flat;
+            _itemSort.Items.AddRange(new object[] { "大小 大→小", "大小 小→大", "名称 A-Z", "归属账号" });
+            _itemSort.SelectedIndex = 0;
+            _itemSort.Dock = DockStyle.Fill;
+            _itemSort.Margin = new Padding(8, 4, 0, 0);
+            _itemSort.SelectedIndexChanged += (s, e) => ApplyItemsFilter();
+
+            filters.Controls.Add(l1, 0, 0);
+            filters.Controls.Add(l2, 1, 0);
+            filters.Controls.Add(_itemFilter, 0, 1);
+            filters.Controls.Add(_itemSort, 1, 1);
+            head.Controls.Add(filters);
+
+            _itemsPage.Controls.Add(head, 0, 0);
+
+            // 表格
+            var gridHost = new Panel { Dock = DockStyle.Fill, BackColor = Color.Transparent };
+            BuildItemsGrid();
+            gridHost.Controls.Add(_itemsGrid);
+
+            var card = new GlassPanel { Radius = 8, ShadowDepth = 10 };
+            card.Dock = DockStyle.Fill;
+            card.Margin = new Padding(0, 0, 0, 10);
+            card.Padding = new Padding(16, 14, 16, 16);
+            card.Controls.Add(gridHost);
+            _itemsPage.Controls.Add(card, 0, 1);
+
+            // 底部操作
+            var actions = new FlowLayoutPanel
+            {
+                Dock = DockStyle.Fill,
+                FlowDirection = FlowDirection.RightToLeft,
+                WrapContents = false,
+                BackColor = Color.Transparent,
+                Padding = new Padding(0, 10, 0, 0)
+            };
+
+            _btnItemDeleteForeign.Text = "一键删除他人壁纸";
+            _btnItemDeleteForeign.Size = new Size(160, 38);
+            _btnItemDeleteForeign.Margin = new Padding(8, 0, 0, 0);
+            _btnItemDeleteForeign.Click += (s, e) => DeleteForeignItems();
+
+            _btnItemDelete.Text = "删除选中";
+            _btnItemDelete.Size = new Size(110, 38);
+            _btnItemDelete.Margin = new Padding(8, 0, 0, 0);
+            _btnItemDelete.Click += (s, e) => DeleteCheckedItems();
+
+            _btnItemConvert.Text = "转换为我的";
+            _btnItemConvert.Size = new Size(120, 38);
+            _btnItemConvert.Margin = new Padding(8, 0, 0, 0);
+            _btnItemConvert.Click += (s, e) => ConvertCheckedItems();
+
+            _btnItemFolder.Text = "打开文件夹";
+            _btnItemFolder.Size = new Size(110, 38);
+            _btnItemFolder.Margin = new Padding(8, 0, 0, 0);
+            _btnItemFolder.Click += (s, e) => OpenItemFolder();
+
+            _btnItemPreview.Text = "预览";
+            _btnItemPreview.Size = new Size(80, 38);
+            _btnItemPreview.Margin = new Padding(8, 0, 0, 0);
+            _btnItemPreview.Click += (s, e) => PreviewCurrentItem();
+
+            actions.Controls.Add(_btnItemDeleteForeign);
+            actions.Controls.Add(_btnItemDelete);
+            actions.Controls.Add(_btnItemConvert);
+            actions.Controls.Add(_btnItemFolder);
+            actions.Controls.Add(_btnItemPreview);
+            _itemsPage.Controls.Add(actions, 0, 2);
+        }
+
+        private void BuildItemsGrid()
+        {
+            _itemsGrid.Dock = DockStyle.Fill;
+            _itemsGrid.AllowUserToAddRows = false;
+            _itemsGrid.AllowUserToDeleteRows = false;
+            _itemsGrid.AllowUserToResizeRows = false;
+            _itemsGrid.RowHeadersVisible = false;
+            _itemsGrid.BorderStyle = BorderStyle.None;
+            _itemsGrid.BackgroundColor = Color.FromArgb(14, 22, 38);
+            _itemsGrid.GridColor = Color.FromArgb(30, 44, 68);
+            _itemsGrid.SelectionMode = DataGridViewSelectionMode.FullRowSelect;
+            _itemsGrid.MultiSelect = false;
+            _itemsGrid.AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill;
+            _itemsGrid.EnableHeadersVisualStyles = false;
+            _itemsGrid.ColumnHeadersHeightSizeMode = DataGridViewColumnHeadersHeightSizeMode.DisableResizing;
+            _itemsGrid.ColumnHeadersHeight = 34;
+            _itemsGrid.RowTemplate.Height = 76;
+            _itemsGrid.ShowCellToolTips = true;
+
+            _itemsGrid.ColumnHeadersDefaultCellStyle.BackColor = Color.FromArgb(18, 28, 47);
+            _itemsGrid.ColumnHeadersDefaultCellStyle.ForeColor = Color.FromArgb(138, 158, 188);
+            _itemsGrid.ColumnHeadersDefaultCellStyle.Font = new Font("Microsoft YaHei UI", 8.5F, FontStyle.Bold);
+            _itemsGrid.DefaultCellStyle.BackColor = Color.FromArgb(14, 22, 38);
+            _itemsGrid.DefaultCellStyle.ForeColor = Color.FromArgb(224, 234, 248);
+            _itemsGrid.DefaultCellStyle.SelectionBackColor = Color.FromArgb(30, 52, 88);
+            _itemsGrid.DefaultCellStyle.SelectionForeColor = Color.White;
+
+            var chk = new DataGridViewCheckBoxColumn
+            {
+                Name = "chk",
+                HeaderText = "",
+                Width = 42,
+                MinimumWidth = 42,
+                AutoSizeMode = DataGridViewAutoSizeColumnMode.None,
+                Resizable = DataGridViewTriState.False
+            };
+            _itemsGrid.Columns.Add(chk);
+
+            var thumb = new DataGridViewImageColumn
+            {
+                Name = "thumb",
+                HeaderText = "预览",
+                Width = 124,
+                MinimumWidth = 124,
+                AutoSizeMode = DataGridViewAutoSizeColumnMode.None,
+                ImageLayout = DataGridViewImageCellLayout.Zoom,
+                Resizable = DataGridViewTriState.False,
+                DefaultCellStyle =
+                {
+                    BackColor = Color.FromArgb(10, 17, 31),
+                    SelectionBackColor = Color.FromArgb(10, 17, 31),
+                    Padding = new Padding(8, 3, 8, 3)
+                }
+            };
+            _itemsGrid.Columns.Add(thumb);
+
+            AddItemCol("title", "名称", 40, 220);
+            AddItemCol("account", "归属账号", 18, 130);
+            AddItemCol("size", "大小", 8, 80);
+            AddItemCol("state", "状态", 8, 80);
+
+            _itemsGrid.CellFormatting += ItemsGrid_CellFormatting;
+            _itemsGrid.CellPainting += ItemsGrid_CellPainting;
+            _itemsGrid.CellDoubleClick += (s, e) => { if (e.RowIndex >= 0) PreviewCurrentItem(); };
+            _itemsGrid.CellClick += ItemsGrid_CellClick;
+        }
+
+        private void ItemsGrid_CellPainting(object sender, DataGridViewCellPaintingEventArgs e)
+        {
+            if (e.RowIndex < 0 || e.ColumnIndex < 0) return;
+            if (_itemsGrid.Columns[e.ColumnIndex].Name != "chk") return;
+
+            e.PaintBackground(e.CellBounds, true);
+
+            var g = e.Graphics;
+            bool on = e.Value is bool && (bool)e.Value;
+
+            int s = 16;
+            var box = new Rectangle(
+                e.CellBounds.X + (e.CellBounds.Width - s) / 2,
+                e.CellBounds.Y + (e.CellBounds.Height - s) / 2, s, s);
+
+            if (on)
+            {
+                using (var b = new SolidBrush(Color.FromArgb(45, 90, 172)))
+                    g.FillRectangle(b, box);
+                using (var pen = new Pen(Color.FromArgb(120, 170, 240), 1f))
+                    g.DrawRectangle(pen, box);
+                using (var pen = new Pen(Color.White, 1.8f))
+                {
+                    g.DrawLines(pen, new[]
+                    {
+                        new PointF(box.X + 3.5f, box.Y + 8.2f),
+                        new PointF(box.X + 6.6f, box.Y + 11.2f),
+                        new PointF(box.X + 12.2f, box.Y + 4.8f)
+                    });
+                }
+            }
+            else
+            {
+                using (var pen = new Pen(Color.FromArgb(110, 150, 180, 220), 1f))
+                    g.DrawRectangle(pen, box);
+            }
+
+            e.Handled = true;
+        }
+
+        private void AddItemCol(string name, string header, int weight, int min)
+        {
+            var c = new DataGridViewTextBoxColumn
+            {
+                Name = name,
+                HeaderText = header,
+                FillWeight = weight,
+                MinimumWidth = min,
+                ReadOnly = true,
+                SortMode = DataGridViewColumnSortMode.NotSortable
+            };
+            _itemsGrid.Columns.Add(c);
+        }
+
+        private void ItemsGrid_CellClick(object sender, DataGridViewCellEventArgs e)
+        {
+            if (e.RowIndex < 0 || e.ColumnIndex < 0) return;
+            if (_itemsGrid.Columns[e.ColumnIndex].Name != "chk") return;
+
+            var cell = _itemsGrid.Rows[e.RowIndex].Cells["chk"];
+            cell.Value = !(cell.Value is bool && (bool)cell.Value);
+            _itemsGrid.InvalidateCell(cell);
+        }
+
+        private void ItemsGrid_CellFormatting(object sender, DataGridViewCellFormattingEventArgs e)
+        {
+            if (e.RowIndex < 0 || e.ColumnIndex < 0) return;
+
+            string col = _itemsGrid.Columns[e.ColumnIndex].Name;
+            var it = _itemsGrid.Rows[e.RowIndex].Tag as WorkshopItem;
+            if (it == null) return;
+
+            if (col == "thumb")
+            {
+                Image img;
+                if (!_thumbs.TryGetValue(it.Id, out img))
+                {
+                    img = LoadThumb(it.PreviewPath);
+                    _thumbs[it.Id] = img;
+                }
+                e.Value = img;
+                e.FormattingApplied = true;
+                return;
+            }
+
+            if (col == "account" && !it.IsMine(AccountId()))
+            {
+                e.CellStyle.ForeColor = Color.FromArgb(255, 110, 128);
+            }
+        }
+
+        private static Image LoadThumb(string path)
+        {
+            if (string.IsNullOrEmpty(path) || !File.Exists(path)) return null;
+            try
+            {
+                using (var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
+                using (var src = Image.FromStream(fs))
+                {
+                    int w = 120, h = 68;
+                    var bmp = new Bitmap(w, h);
+                    using (var g = Graphics.FromImage(bmp))
+                    {
+                        g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                        g.Clear(Color.FromArgb(10, 17, 31));
+
+                        double scale = Math.Min((double)w / src.Width, (double)h / src.Height);
+                        int dw = Math.Max(1, (int)(src.Width * scale));
+                        int dh = Math.Max(1, (int)(src.Height * scale));
+                        g.DrawImage(src, (w - dw) / 2, (h - dh) / 2, dw, dh);
+                    }
+                    return bmp;
+                }
+            }
+            catch { return null; }
+        }
+
+        private string AccountId()
+        {
+            string me = _account.Text.Trim();
+            if (me.Length == 0 && _last != null) me = _last.AccountId;
+            return me;
+        }
+
+        private void ShowItems(Finding f)
+        {
+            if (f == null) return;
+
+            _itemsFinding = f;
+            _itemsChanged = false;
+            _thumbs.Clear();
+            _items = ItemScanner.Scan(f);
+
+            _itemsTitle.Text = "壁纸明细 · " + f.GameName + "（appid " + f.AppId + "）";
+            ApplyItemsFilter();
+
+            _overviewPage.Visible = false;
+            _itemsPage.Visible = true;
+            _itemsPage.BringToFront();
+
+            Ui.DarkScroll(_itemsGrid.Handle);
+            var t = new System.Windows.Forms.Timer { Interval = 150 };
+            t.Tick += (s2, e2) => { t.Stop(); t.Dispose(); Ui.DarkScroll(_itemsGrid.Handle); };
+            t.Start();
+        }
+
+        private void BackToOverview()
+        {
+            _itemsPage.Visible = false;
+            _overviewPage.Visible = true;
+
+            if (_itemsChanged) RunScan();
+        }
+
+        private void ApplyItemsFilter()
+        {
+            if (_itemsFinding == null) return;
+
+            IEnumerable<WorkshopItem> q = _items;
+            string me = AccountId();
+
+            switch (_itemFilter.SelectedIndex)
+            {
+                case 1: q = q.Where(x => !string.IsNullOrEmpty(x.SubscribedBy) && !x.IsMine(me)); break;
+                case 2: q = q.Where(x => x.IsMine(me)); break;
+                case 3: q = q.Where(x => x.OnDisk); break;
+            }
+
+            switch (_itemSort.SelectedIndex)
+            {
+                case 1: q = q.OrderBy(x => x.SizeBytes); break;
+                case 2: q = q.OrderBy(x => x.DisplayTitle, StringComparer.CurrentCulture); break;
+                case 3: q = q.OrderBy(x => x.IsMine(me) ? "0" : "1").ThenBy(x => x.SubscribedBy).ThenByDescending(x => x.SizeBytes); break;
+                default: q = q.OrderByDescending(x => x.SizeBytes); break;
+            }
+
+            var rows = q.ToList();
+
+            _itemsGrid.Rows.Clear();
+            foreach (WorkshopItem it in rows)
+            {
+                int i = _itemsGrid.Rows.Add(false, null, it.DisplayTitle,
+                    it.AccountText(me), H.Gb(it.SizeBytes), it.StateText);
+                _itemsGrid.Rows[i].Tag = it;
+            }
+
+            int foreign = rows.Count(x => !string.IsNullOrEmpty(x.SubscribedBy) && !x.IsMine(me));
+            _itemsSummary.Text = string.Format(
+                "{0} 个条目 · 合计 {1} · 他人订阅 {2} 个 · 已安装 {3} 个",
+                rows.Count, H.Gb(rows.Sum(x => x.SizeBytes)), foreign, rows.Count(x => x.OnDisk));
+        }
+
+        private WorkshopItem CurrentItem()
+        {
+            if (_itemsGrid.CurrentRow == null) return null;
+            return _itemsGrid.CurrentRow.Tag as WorkshopItem;
+        }
+
+        private List<WorkshopItem> CheckedItems()
+        {
+            var list = new List<WorkshopItem>();
+            foreach (DataGridViewRow r in _itemsGrid.Rows)
+            {
+                object v = r.Cells["chk"].Value;
+                if (v is bool && (bool)v && r.Tag is WorkshopItem) list.Add((WorkshopItem)r.Tag);
+            }
+            return list;
+        }
+
+        private void PreviewCurrentItem()
+        {
+            WorkshopItem it = CurrentItem();
+            if (it == null) { MessageBox.Show(this, "请先选中一行。", "预览"); return; }
+
+            if (string.IsNullOrEmpty(it.PreviewPath))
+            {
+                MessageBox.Show(this, "这个条目没有预览图。\n\n通常是因为它还没下载完成，磁盘上没有它的目录。",
+                    "无预览", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+
+            using (var pv = new PreviewForm(it, AccountId()))
+                pv.ShowDialog(this);
+        }
+
+        private void OpenItemFolder()
+        {
+            WorkshopItem it = CurrentItem();
+            if (it == null) { MessageBox.Show(this, "请先选中一行。", "打开文件夹"); return; }
+
+            if (!it.OnDisk)
+            {
+                MessageBox.Show(this, "磁盘上没有这个条目的目录。\n\n路径:\n" + it.Folder,
+                    "目录不存在", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+
+            try { Process.Start(new ProcessStartInfo { FileName = it.Folder, UseShellExecute = true }); }
+            catch (Exception ex)
+            {
+                try { Clipboard.SetText(it.Folder); } catch { }
+                MessageBox.Show(this, "无法打开资源管理器：" + ex.Message + "\n\n路径已复制到剪贴板：\n" + it.Folder,
+                    "打开失败", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            }
+        }
+
+        private void ConvertCheckedItems()
+        {
+            List<WorkshopItem> sel = CheckedItems();
+            if (sel.Count == 0) { MessageBox.Show(this, "请先勾选要转换的条目。", "没有选中"); return; }
+
+            string me = AccountId();
+            if (string.IsNullOrEmpty(me)) { MessageBox.Show(this, "无法确定你的账号 ID。", "缺少账号"); return; }
+
+            string intro = "下面这些条目会被改成归属于你（" + me + "）。\n" +
+                           "注意：这只修改本机 acf 里的记录，服务器端的订阅仍然属于原账号，\n" +
+                           "Steam 校验时可能被改回去。";
+
+            using (var dlg = new ConfirmListForm("转换为我的账号", intro, sel, me, "确认转换"))
+            {
+                if (dlg.ShowDialog(this) != DialogResult.OK) return;
+            }
+
+            try
+            {
+                string backup;
+                int n = ItemConverter.ConvertTo(_itemsFinding, sel, me, out backup);
+                _itemsChanged = true;
+                ShowItems(_itemsFinding);
+                MessageBox.Show(this,
+                    string.Format("已转换 {0} 条记录。\n\n备份：{1}", n, backup),
+                    "完成", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show(this, "转换失败：" + ex.Message, "出错了", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
+        }
+
+        private void DeleteCheckedItems()
+        {
+            List<WorkshopItem> sel = CheckedItems();
+            if (sel.Count == 0) { MessageBox.Show(this, "请先勾选要删除的条目。", "没有选中"); return; }
+            DeleteItems(sel, "删除选中的壁纸");
+        }
+
+        private void DeleteForeignItems()
+        {
+            string me = AccountId();
+            List<WorkshopItem> sel = _items
+                .Where(x => !string.IsNullOrEmpty(x.SubscribedBy) && !x.IsMine(me))
+                .ToList();
+
+            if (sel.Count == 0)
+            {
+                MessageBox.Show(this, "没有找到他人账号的壁纸。", "无需清理", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+
+            DeleteItems(sel, "一键删除他人壁纸");
+        }
+
+        private void DeleteItems(List<WorkshopItem> sel, string title)
+        {
+            string intro = "即将从 acf 中移除记录，并删除这些壁纸的磁盘目录。\n" +
+                           "请确认列表里没有你自己的壁纸。";
+
+            using (var dlg = new ConfirmListForm(title, intro, sel, AccountId(), "下一步"))
+            {
+                if (dlg.ShowDialog(this) != DialogResult.OK) return;
+            }
+
+            // 二次确认：明确告知会删除文件且不可撤销
+            if (MessageBox.Show(this,
+                    string.Format("确认要删除这 {0} 个壁纸吗？\n\n会同时删除磁盘上的目录文件，操作不可撤销。\n如担心误删，请先点「取消」回到列表再核对一遍。", sel.Count),
+                    "再次确认", MessageBoxButtons.YesNo, MessageBoxIcon.Warning,
+                    MessageBoxDefaultButton.Button2) != DialogResult.Yes)
+                return;
+
+            if (SteamEnv.IsSteamRunning())
+            {
+                if (MessageBox.Show(this, "Steam 正在运行，删除可能失败。\n要先关闭 Steam 吗？",
+                        "Steam 正在运行", MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes)
+                {
+                    if (!SteamEnv.ShutdownSteam(20000))
+                    {
+                        MessageBox.Show(this, "无法关闭 Steam，请手动退出后重试。", "需要关闭 Steam",
+                            MessageBoxButtons.OK, MessageBoxIcon.Error);
+                        return;
+                    }
+                    System.Threading.Thread.Sleep(1200);
+                }
+            }
+
+            try
+            {
+                ItemDeleteReport rep = ItemDeleter.Delete(_itemsFinding, sel, m => { });
+                _itemsChanged = true;
+                ShowItems(_itemsFinding);
+
+                MessageBox.Show(this,
+                    string.Format("完成。\n\n移除记录：{0} 条\n删除目录：{1} 个\n释放空间：{2}{3}",
+                        rep.EntriesRemoved, rep.FoldersDeleted, H.Gb(rep.BytesFreed),
+                        rep.Errors.Count > 0 ? "\n\n有 " + rep.Errors.Count + " 个目录删除失败（可能被占用）" : ""),
+                    "删除完成", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show(this, "删除失败：" + ex.Message, "出错了", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
+        }
+
         private void OpenItems()
         {
             Finding f = null;
             if (_grid.CurrentRow != null) f = _grid.CurrentRow.Tag as Finding;
+            if (f == null && _last != null && _last.Findings.Count > 0) f = _last.Findings[0];
 
             if (f == null)
             {
-                MessageBox.Show(this, "请先在列表里选中一行，再打开壁纸明细。",
-                    "未选择", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                MessageBox.Show(this, "还没有扫描到任何创意工坊库。", "无数据", MessageBoxButtons.OK, MessageBoxIcon.Information);
                 return;
             }
+            ShowItems(f);
+        }
 
-            string me = _account.Text.Trim();
-            if (me.Length == 0 && _last != null) me = _last.AccountId;
+        public string HeadlessShowItems()
+        {
+            ScanResult res = Scanner.Scan("", 431960);
+            if (res.Findings.Count == 0) return "no findings";
 
-            bool changed = false;
-            using (var dlg = new ItemsForm(f, me, () => { changed = true; }))
-                dlg.ShowDialog(this);
+            SuppressAutoScan = true;
+            _last = res;
+            if (!string.IsNullOrEmpty(res.AccountId) && _account.Text.Trim().Length == 0)
+                _account.Text = res.AccountId;
 
-            if (changed) RunScan();
+            ShowItems(res.Findings[0]);
+            Application.DoEvents();
+            return string.Format("items page shown: {0} rows, summary={1}",
+                _itemsGrid.Rows.Count, _itemsSummary.Text);
         }
 
         public string HeadlessItemsProbe(long appId)
@@ -3578,23 +3831,14 @@ namespace SteamWorkshopDoctor
                     items.Count(x => x.Installed),
                     items.Count(x => x.OnDisk)));
 
-                foreach (WorkshopItem it in items.Take(6))
+                foreach (WorkshopItem it in items.Take(4))
                 {
                     sb.AppendLine(string.Format("     {0}  by={1,-12} {2,10}  {3,-6} {4}",
                         it.Id, it.SubscribedBy ?? "-", H.Gb(it.SizeBytes), it.StateText, it.DisplayTitle));
                 }
             }
-
-            if (res.Findings.Count > 0)
-            {
-                using (var dlg = new ItemsForm(res.Findings[0], res.AccountId, null))
-                {
-                    sb.AppendLine("ItemsForm OK, handle=0x" + dlg.Handle.ToInt64().ToString("X"));
-                }
-            }
             return sb.ToString();
         }
-
         private void CopyBackupPath()
         {
             string dir, file;
