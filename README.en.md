@@ -32,14 +32,18 @@ disk full → write fails → download aborted → validation marks half-written
 
 ## Download
 
-**Use [Releases](https://github.com/SwetyCC/WallpaperEngine-download-Fix/releases).**
+Grab it from **[Releases](https://github.com/SwetyCC/WallpaperEngine-download-Fix/releases)**:
 
 | Asset | Contents |
 | --- | --- |
-| `...-win-x64.zip` | Ready-to-run exe + docs |
-| `...-source.zip` | Source, `build.ps1`, docs, screenshots |
+| `WallpaperEngine-download-Fix.exe` | The app, single file, double-click to run (built by CI) |
+| `SHA256.txt` | Checksum for the exe above |
 
 Windows 7 SP1+ (.NET Framework 4.x). Portable, no installer, no admin rights.
+
+**Source:** use `Source code (zip)` at the bottom of any release page, or `git clone` this repo.
+
+**Changelog:** [CHANGELOG.md](CHANGELOG.md).
 
 ## Usage
 

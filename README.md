@@ -26,14 +26,18 @@ Steam 下载页长期挂着一大坨创意工坊内容（十几 GB），下到�
 
 ## 下载
 
-**请以 [Releases](https://github.com/SwetyCC/WallpaperEngine-download-Fix/releases) 为准**，仓库内的 exe 仅为方便源码阅读者。
+到 **[Releases](https://github.com/SwetyCC/WallpaperEngine-download-Fix/releases)** 页面下载：
 
 | 文件 | 内容 |
 | --- | --- |
-| `...-win-x64.zip` | 直接可运行的 exe + 说明，解压双击 |
-| `...-source.zip` | 源码 + `build.ps1` + 文档 + 截图 |
+| `WallpaperEngine-download-Fix.exe` | 主程序，单文件，双击即用（由 CI 从源码构建） |
+| `SHA256.txt` | 上面那个 exe 的校验值 |
 
 需要 Windows 7 SP1 及以上（.NET Framework 4.x 自带）。免安装、无管理员权限要求。
+
+**源码**：用 Release 页面底部的 `Source code (zip)`，或者直接 `git clone` 本仓库。
+
+**版本历史**：见 [CHANGELOG.md](CHANGELOG.md)。
 
 ## 使用
 
@@ -131,6 +135,7 @@ $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 | `WallpaperEngine-download-Fix.cs` | 完整源码，单文件 |
 | `.github/workflows/build.yml` | CI：每次 push 编译并自检，打 tag 时自动发布 Release |
 | `DISCLAIMER.md` | 免责声明全文 |
+| `CHANGELOG.md` | 版本更新日志 |
 | `README.en.md` | English README |
 
 ## 已知限制
