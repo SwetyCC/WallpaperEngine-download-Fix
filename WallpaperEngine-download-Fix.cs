@@ -159,6 +159,12 @@ namespace SteamWorkshopDoctor
                         f.Show();
                         Application.DoEvents();
                         Console.WriteLine(f.HeadlessShowItems());
+                        if (args.Length >= 3)
+                        {
+                            float px;
+                            if (float.TryParse(args[2], out px)) f.HeadlessScrollItems(px);
+                            Application.DoEvents();
+                        }
                         Application.DoEvents();
                         System.Threading.Thread.Sleep(800);
                         Application.DoEvents();
@@ -1289,6 +1295,352 @@ namespace SteamWorkshopDoctor
     }
 
     // ==================================================================
+    //  自绘虚拟列表：像素级滚动 + 惯性，只绘制可见行
+    // ==================================================================
+
+    internal sealed class ItemsList : Control
+    {
+        public List<WorkshopItem> Items = new List<WorkshopItem>();
+        public string MyAccount = "";
+        public readonly Dictionary<string, Image> Thumbs = new Dictionary<string, Image>();
+        public readonly HashSet<string> Checked = new HashSet<string>();
+
+        public event EventHandler SelectionChanged;
+        public event EventHandler ItemActivated;
+
+        private const int RowH = 76;
+        private const int HeaderH = 34;
+        private const int ThumbW = 120;
+        private const int ThumbH = 68;
+
+        private readonly System.Windows.Forms.Timer _anim =
+            new System.Windows.Forms.Timer { Interval = 15 };
+        private float _scroll;
+        private float _vel;
+        private int _selected = -1;
+        private bool _dragBar;
+
+        public ItemsList()
+        {
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
+                     ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw |
+                     ControlStyles.Selectable, true);
+            BackColor = Color.FromArgb(14, 22, 38);
+            TabStop = true;
+            _anim.Tick += (s, e) => Tick();
+        }
+
+        public WorkshopItem Selected
+        {
+            get { return _selected >= 0 && _selected < Items.Count ? Items[_selected] : null; }
+        }
+
+        public void SetItems(List<WorkshopItem> items)
+        {
+            Items = items;
+
+            // 保留仍然存在的勾选，避免排序/筛选后勾选被清空
+            var alive = new HashSet<string>(items.Select(x => x.Id));
+            Checked.RemoveWhere(id => !alive.Contains(id));
+
+            _selected = -1;
+            _scroll = 0;
+            _vel = 0;
+            _anim.Stop();
+            Invalidate();
+        }
+
+        public List<WorkshopItem> CheckedItems()
+        {
+            return Items.Where(x => Checked.Contains(x.Id)).ToList();
+        }
+
+        public void RefreshThumbs() { Invalidate(); }
+
+        public void ScrollBy(float px)
+        {
+            _scroll += px;
+            Clamp();
+            Invalidate();
+        }
+
+        private int BodyH { get { return Math.Max(1, Height - HeaderH); } }
+
+        private float MaxScroll
+        {
+            get { return Math.Max(0, Items.Count * RowH - BodyH); }
+        }
+
+        private void Tick()
+        {
+            _vel *= 0.88f;
+            if (Math.Abs(_vel) < 0.35f) { _vel = 0; _anim.Stop(); }
+            _scroll += _vel;
+            Clamp();
+            Invalidate();
+        }
+
+        private void Clamp()
+        {
+            if (_scroll < 0) { _scroll = 0; _vel = 0; }
+            float max = MaxScroll;
+            if (_scroll > max) { _scroll = max; _vel = 0; }
+        }
+
+        private void Glide(float dy)
+        {
+            _vel += dy;
+            if (_vel > 110) _vel = 110;
+            if (_vel < -110) _vel = -110;
+            if (!_anim.Enabled) _anim.Start();
+        }
+
+        protected override void OnMouseWheel(MouseEventArgs e)
+        {
+            Glide(-e.Delta * 0.30f);
+            base.OnMouseWheel(e);
+        }
+
+        protected override void OnKeyDown(KeyEventArgs e)
+        {
+            if (e.KeyCode == Keys.Down) { _selected = Math.Min(Items.Count - 1, _selected + 1); EnsureVisible(_selected); }
+            else if (e.KeyCode == Keys.Up) { _selected = Math.Max(0, _selected - 1); EnsureVisible(_selected); }
+            else if (e.KeyCode == Keys.PageDown) { _scroll += BodyH; Clamp(); }
+            else if (e.KeyCode == Keys.PageUp) { _scroll -= BodyH; Clamp(); }
+            if (SelectionChanged != null) SelectionChanged(this, EventArgs.Empty);
+            base.OnKeyDown(e);
+        }
+
+        private void EnsureVisible(int i)
+        {
+            if (i < 0) return;
+            float top = i * RowH;
+            if (top < _scroll) _scroll = top;
+            else if (top + RowH > _scroll + BodyH) _scroll = top + RowH - BodyH;
+            Clamp();
+        }
+
+        private int RowAt(int y)
+        {
+            if (y < HeaderH) return -1;
+            int i = (int)((y - HeaderH + _scroll) / RowH);
+            return i >= 0 && i < Items.Count ? i : -1;
+        }
+
+        protected override void OnMouseDown(MouseEventArgs e)
+        {
+            Focus();
+            if (e.Button == MouseButtons.Left)
+            {
+                if (e.X >= Width - 12)
+                {
+                    _dragBar = true;
+                    ScrollToBar(e.Y);
+                    return;
+                }
+
+                int i = RowAt(e.Y);
+                if (i >= 0)
+                {
+                    if (e.X < 44) ToggleCheck(i);
+                    else
+                    {
+                        _selected = i;
+                        Invalidate();
+                        if (SelectionChanged != null) SelectionChanged(this, EventArgs.Empty);
+                    }
+                }
+            }
+            base.OnMouseDown(e);
+        }
+
+        protected override void OnMouseMove(MouseEventArgs e)
+        {
+            if (_dragBar) ScrollToBar(e.Y);
+            base.OnMouseMove(e);
+        }
+
+        protected override void OnMouseUp(MouseEventArgs e)
+        {
+            _dragBar = false;
+            base.OnMouseUp(e);
+        }
+
+        protected override void OnMouseDoubleClick(MouseEventArgs e)
+        {
+            int i = RowAt(e.Y);
+            if (i >= 0 && e.X >= 44 && ItemActivated != null) ItemActivated(this, EventArgs.Empty);
+            base.OnMouseDoubleClick(e);
+        }
+
+        private void ToggleCheck(int i)
+        {
+            string id = Items[i].Id;
+            if (Checked.Contains(id)) Checked.Remove(id);
+            else Checked.Add(id);
+            Invalidate();
+        }
+
+        private void ScrollToBar(int y)
+        {
+            float max = MaxScroll;
+            if (max <= 0) return;
+            float rel = (float)(y - HeaderH) / BodyH;
+            _scroll = Math.Max(0, Math.Min(max, rel * max));
+            _vel = 0;
+            Invalidate();
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            g.Clear(Color.FromArgb(14, 22, 38));
+
+            if (Items.Count == 0)
+            {
+                DrawHeader(g);
+                TextRenderer.DrawText(g, "没有条目", Font,
+                    new Rectangle(0, HeaderH, Width, BodyH), Color.FromArgb(110, 130, 160),
+                    TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+                return;
+            }
+
+            int first = (int)(_scroll / RowH);
+            int offset = (int)(_scroll % RowH);
+
+            for (int i = first; i < Items.Count; i++)
+            {
+                int y = HeaderH + (i - first) * RowH - offset;
+                if (y > Height) break;
+                DrawRow(g, i, y);
+            }
+
+            // 表头最后画：不透明底色直接盖住上半部分被滚动裁开的行
+            DrawHeader(g);
+            DrawBar(g);
+        }
+
+        private void DrawHeader(Graphics g)
+        {
+            using (var b = new SolidBrush(Color.FromArgb(18, 28, 47)))
+                g.FillRectangle(b, 0, 0, Width, HeaderH);
+            using (var pen = new Pen(Color.FromArgb(36, 52, 80), 1f))
+                g.DrawLine(pen, 0, HeaderH - 1, Width, HeaderH - 1);
+
+            var f = new Font("Microsoft YaHei UI", 8.5F, FontStyle.Bold);
+            var c = Color.FromArgb(138, 158, 188);
+
+            int right = Width - 18;
+            int stateW = 74, sizeW = 80, acctW = 132;
+            int stateX = right - stateW;
+            int sizeX = stateX - sizeW - 8;
+            int acctX = sizeX - acctW - 8;
+
+            TextRenderer.DrawText(g, "预览", f, new Rectangle(46, 0, ThumbW, HeaderH), c,
+                TextFormatFlags.Left | TextFormatFlags.VerticalCenter);
+            TextRenderer.DrawText(g, "名称", f, new Rectangle(182, 0, Math.Max(60, acctX - 194), HeaderH), c,
+                TextFormatFlags.Left | TextFormatFlags.VerticalCenter);
+            TextRenderer.DrawText(g, "归属账号", f, new Rectangle(acctX, 0, acctW, HeaderH), c,
+                TextFormatFlags.Left | TextFormatFlags.VerticalCenter);
+            TextRenderer.DrawText(g, "大小", f, new Rectangle(sizeX, 0, sizeW, HeaderH), c,
+                TextFormatFlags.Left | TextFormatFlags.VerticalCenter);
+            TextRenderer.DrawText(g, "状态", f, new Rectangle(stateX, 0, stateW, HeaderH), c,
+                TextFormatFlags.Left | TextFormatFlags.VerticalCenter);
+        }
+
+        private void DrawRow(Graphics g, int index, int y)
+        {
+            WorkshopItem it = Items[index];
+            bool sel = index == _selected;
+            bool even = index % 2 == 0;
+
+            using (var b = new SolidBrush(sel ? Color.FromArgb(30, 52, 88)
+                                              : (even ? Color.FromArgb(14, 22, 38) : Color.FromArgb(17, 26, 43))))
+                g.FillRectangle(b, 0, y, Width, RowH);
+
+            using (var pen = new Pen(Color.FromArgb(28, 42, 66), 1f))
+                g.DrawLine(pen, 0, y + RowH - 1, Width, y + RowH - 1);
+
+            int boxY = y + (RowH - 16) / 2;
+            var box = new Rectangle(16, boxY, 16, 16);
+            if (Checked.Contains(it.Id))
+            {
+                using (var b = new SolidBrush(Color.FromArgb(45, 90, 172))) g.FillRectangle(b, box);
+                using (var pen = new Pen(Color.FromArgb(120, 170, 240), 1f)) g.DrawRectangle(pen, box);
+                using (var pen = new Pen(Color.White, 1.8f))
+                    g.DrawLines(pen, new[]
+                    {
+                        new PointF(box.X + 3.5f, box.Y + 8.2f),
+                        new PointF(box.X + 6.6f, box.Y + 11.2f),
+                        new PointF(box.X + 12.2f, box.Y + 4.8f)
+                    });
+            }
+            else
+            {
+                using (var pen = new Pen(Color.FromArgb(110, 150, 180, 220), 1f)) g.DrawRectangle(pen, box);
+            }
+
+            var tr = new Rectangle(46, y + 4, ThumbW, ThumbH);
+            Image img;
+            bool has;
+            lock (Thumbs) { has = Thumbs.TryGetValue(it.Id, out img); }
+            if (has && img != null)
+            {
+                g.DrawImage(img, tr);
+            }
+            else
+            {
+                using (var b = new SolidBrush(Color.FromArgb(10, 16, 28)))
+                    g.FillRectangle(b, tr);
+                using (var pen = new Pen(Color.FromArgb(30, 44, 68), 1f))
+                    g.DrawRectangle(pen, tr);
+            }
+
+            int right = Width - 18;
+            int stateW = 74, sizeW = 80, acctW = 132;
+            int stateX = right - stateW;
+            int sizeX = stateX - sizeW - 8;
+            int acctX = sizeX - acctW - 8;
+            int titleX = 182;
+            int titleW = Math.Max(60, acctX - titleX - 12);
+
+            var small = new Font("Microsoft YaHei UI", 8.5F);
+
+            TextRenderer.DrawText(g, it.DisplayTitle, Font,
+                new Rectangle(titleX, y + 16, titleW, 20), Color.FromArgb(226, 236, 250),
+                TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
+
+            TextRenderer.DrawText(g, it.AccountText(MyAccount), small,
+                new Rectangle(acctX, y + 16, acctW, 20),
+                it.IsMine(MyAccount) ? Color.FromArgb(150, 168, 196) : Color.FromArgb(255, 110, 128),
+                TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
+
+            TextRenderer.DrawText(g, H.Gb(it.SizeBytes), small,
+                new Rectangle(sizeX, y + 16, sizeW, 20), Color.FromArgb(196, 210, 232),
+                TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
+
+            TextRenderer.DrawText(g, it.StateText, small,
+                new Rectangle(stateX, y + 16, stateW, 20), Color.FromArgb(150, 168, 196),
+                TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
+        }
+
+        private void DrawBar(Graphics g)
+        {
+            float max = MaxScroll;
+            if (max <= 0) return;
+
+            int trackX = Width - 9;
+            float ratio = (float)BodyH / (Items.Count * RowH);
+            int thumbH = Math.Max(30, (int)(BodyH * ratio));
+            int thumbY = HeaderH + (int)((BodyH - thumbH) * (_scroll / max));
+
+            using (var b = new SolidBrush(Color.FromArgb(22, 32, 50)))
+                g.FillRectangle(b, trackX, HeaderH, 6, BodyH);
+            using (var b = new SolidBrush(Color.FromArgb(70, 90, 120)))
+                g.FillRectangle(b, trackX, thumbY, 6, thumbH);
+        }
+    }
+    // ==================================================================
     //  预览窗口
     // ==================================================================
 
@@ -2210,7 +2562,7 @@ namespace SteamWorkshopDoctor
         private readonly BufferedTable _itemsPage = new BufferedTable();
 
         // ---- 壁纸明细页 ----
-        private readonly DataGridView _itemsGrid = new DataGridView();
+        private readonly ItemsList _itemsList = new ItemsList();
         private readonly ComboBox _itemFilter = new ComboBox();
         private readonly ComboBox _itemSort = new ComboBox();
         private readonly Label _itemsTitle = new Label();
@@ -2222,9 +2574,7 @@ namespace SteamWorkshopDoctor
         private readonly GlassButton _btnItemDelete = new GlassButton();
         private readonly GlassButton _btnItemDeleteForeign = new GlassButton { Primary = true };
 
-        private static readonly Bitmap BlankThumb = new Bitmap(1, 1);
         private List<WorkshopItem> _items = new List<WorkshopItem>();
-        private readonly Dictionary<string, Image> _thumbs = new Dictionary<string, Image>();
         private Finding _itemsFinding;
         private bool _itemsChanged;
 
@@ -3318,8 +3668,8 @@ namespace SteamWorkshopDoctor
 
             // 表格
             var gridHost = new Panel { Dock = DockStyle.Fill, BackColor = Color.Transparent };
-            BuildItemsGrid();
-            gridHost.Controls.Add(_itemsGrid);
+            BuildItemsList();
+            gridHost.Controls.Add(_itemsList);
 
             var card = new GlassPanel { Radius = 8, ShadowDepth = 10 };
             card.Dock = DockStyle.Fill;
@@ -3371,164 +3721,11 @@ namespace SteamWorkshopDoctor
             _itemsPage.Controls.Add(actions, 0, 2);
         }
 
-        private void BuildItemsGrid()
+        private void BuildItemsList()
         {
-            _itemsGrid.Dock = DockStyle.Fill;
-            _itemsGrid.AllowUserToAddRows = false;
-            _itemsGrid.AllowUserToDeleteRows = false;
-            _itemsGrid.AllowUserToResizeRows = false;
-            _itemsGrid.RowHeadersVisible = false;
-            _itemsGrid.BorderStyle = BorderStyle.None;
-            _itemsGrid.BackgroundColor = Color.FromArgb(14, 22, 38);
-            _itemsGrid.GridColor = Color.FromArgb(30, 44, 68);
-            _itemsGrid.SelectionMode = DataGridViewSelectionMode.FullRowSelect;
-            _itemsGrid.MultiSelect = false;
-            _itemsGrid.AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill;
-            _itemsGrid.EnableHeadersVisualStyles = false;
-            _itemsGrid.ColumnHeadersHeightSizeMode = DataGridViewColumnHeadersHeightSizeMode.DisableResizing;
-            _itemsGrid.ColumnHeadersHeight = 34;
-            _itemsGrid.RowTemplate.Height = 76;
-            _itemsGrid.ShowCellToolTips = true;
-
-            _itemsGrid.ColumnHeadersDefaultCellStyle.BackColor = Color.FromArgb(18, 28, 47);
-            _itemsGrid.ColumnHeadersDefaultCellStyle.ForeColor = Color.FromArgb(138, 158, 188);
-            _itemsGrid.ColumnHeadersDefaultCellStyle.Font = new Font("Microsoft YaHei UI", 8.5F, FontStyle.Bold);
-            _itemsGrid.DefaultCellStyle.BackColor = Color.FromArgb(14, 22, 38);
-            _itemsGrid.DefaultCellStyle.ForeColor = Color.FromArgb(224, 234, 248);
-            _itemsGrid.DefaultCellStyle.SelectionBackColor = Color.FromArgb(30, 52, 88);
-            _itemsGrid.DefaultCellStyle.SelectionForeColor = Color.White;
-
-            var chk = new DataGridViewCheckBoxColumn
-            {
-                Name = "chk",
-                HeaderText = "",
-                Width = 42,
-                MinimumWidth = 42,
-                AutoSizeMode = DataGridViewAutoSizeColumnMode.None,
-                Resizable = DataGridViewTriState.False
-            };
-            _itemsGrid.Columns.Add(chk);
-
-            var thumb = new DataGridViewImageColumn
-            {
-                Name = "thumb",
-                HeaderText = "预览",
-                Width = 124,
-                MinimumWidth = 124,
-                AutoSizeMode = DataGridViewAutoSizeColumnMode.None,
-                ImageLayout = DataGridViewImageCellLayout.Zoom,
-                Resizable = DataGridViewTriState.False,
-                DefaultCellStyle =
-                {
-                    BackColor = Color.FromArgb(10, 17, 31),
-                    SelectionBackColor = Color.FromArgb(10, 17, 31),
-                    Padding = new Padding(8, 3, 8, 3),
-                    NullValue = null
-                }
-            };
-            _itemsGrid.Columns.Add(thumb);
-
-            AddItemCol("title", "名称", 40, 220);
-            AddItemCol("account", "归属账号", 18, 130);
-            AddItemCol("size", "大小", 8, 80);
-            AddItemCol("state", "状态", 8, 80);
-
-            _itemsGrid.DataError += (s, e) => { e.ThrowException = false; };
-            _itemsGrid.CellFormatting += ItemsGrid_CellFormatting;
-            _itemsGrid.CellPainting += ItemsGrid_CellPainting;
-            _itemsGrid.CellDoubleClick += (s, e) => { if (e.RowIndex >= 0) PreviewCurrentItem(); };
-            _itemsGrid.CellClick += ItemsGrid_CellClick;
-        }
-
-        private void ItemsGrid_CellPainting(object sender, DataGridViewCellPaintingEventArgs e)
-        {
-            if (e.RowIndex < 0 || e.ColumnIndex < 0) return;
-            if (_itemsGrid.Columns[e.ColumnIndex].Name != "chk") return;
-
-            e.PaintBackground(e.CellBounds, true);
-
-            var g = e.Graphics;
-            bool on = e.Value is bool && (bool)e.Value;
-
-            int s = 16;
-            var box = new Rectangle(
-                e.CellBounds.X + (e.CellBounds.Width - s) / 2,
-                e.CellBounds.Y + (e.CellBounds.Height - s) / 2, s, s);
-
-            if (on)
-            {
-                using (var b = new SolidBrush(Color.FromArgb(45, 90, 172)))
-                    g.FillRectangle(b, box);
-                using (var pen = new Pen(Color.FromArgb(120, 170, 240), 1f))
-                    g.DrawRectangle(pen, box);
-                using (var pen = new Pen(Color.White, 1.8f))
-                {
-                    g.DrawLines(pen, new[]
-                    {
-                        new PointF(box.X + 3.5f, box.Y + 8.2f),
-                        new PointF(box.X + 6.6f, box.Y + 11.2f),
-                        new PointF(box.X + 12.2f, box.Y + 4.8f)
-                    });
-                }
-            }
-            else
-            {
-                using (var pen = new Pen(Color.FromArgb(110, 150, 180, 220), 1f))
-                    g.DrawRectangle(pen, box);
-            }
-
-            e.Handled = true;
-        }
-
-        private void AddItemCol(string name, string header, int weight, int min)
-        {
-            var c = new DataGridViewTextBoxColumn
-            {
-                Name = name,
-                HeaderText = header,
-                FillWeight = weight,
-                MinimumWidth = min,
-                ReadOnly = true,
-                SortMode = DataGridViewColumnSortMode.NotSortable
-            };
-            _itemsGrid.Columns.Add(c);
-        }
-
-        private void ItemsGrid_CellClick(object sender, DataGridViewCellEventArgs e)
-        {
-            if (e.RowIndex < 0 || e.ColumnIndex < 0) return;
-            if (_itemsGrid.Columns[e.ColumnIndex].Name != "chk") return;
-
-            var cell = _itemsGrid.Rows[e.RowIndex].Cells["chk"];
-            cell.Value = !(cell.Value is bool && (bool)cell.Value);
-            _itemsGrid.InvalidateCell(cell);
-        }
-
-        private void ItemsGrid_CellFormatting(object sender, DataGridViewCellFormattingEventArgs e)
-        {
-            if (e.RowIndex < 0 || e.ColumnIndex < 0) return;
-
-            string col = _itemsGrid.Columns[e.ColumnIndex].Name;
-            var it = _itemsGrid.Rows[e.RowIndex].Tag as WorkshopItem;
-            if (it == null) return;
-
-            if (col == "thumb")
-            {
-                Image img;
-                if (!_thumbs.TryGetValue(it.Id, out img))
-                {
-                    img = LoadThumb(it.PreviewPath);
-                    _thumbs[it.Id] = img;
-                }
-                e.Value = img == null ? (object)BlankThumb : img;
-                e.FormattingApplied = true;
-                return;
-            }
-
-            if (col == "account" && !it.IsMine(AccountId()))
-            {
-                e.CellStyle.ForeColor = Color.FromArgb(255, 110, 128);
-            }
+            _itemsList.Dock = DockStyle.Fill;
+            _itemsList.MyAccount = AccountId();
+            _itemsList.ItemActivated += (s, e) => PreviewCurrentItem();
         }
 
         private static Image LoadThumb(string path)
@@ -3544,7 +3741,7 @@ namespace SteamWorkshopDoctor
                     using (var g = Graphics.FromImage(bmp))
                     {
                         g.InterpolationMode = InterpolationMode.HighQualityBicubic;
-                        g.Clear(Color.FromArgb(10, 17, 31));
+                        g.Clear(Color.FromArgb(10, 16, 28));
 
                         double scale = Math.Min((double)w / src.Width, (double)h / src.Height);
                         int dw = Math.Max(1, (int)(src.Width * scale));
@@ -3557,6 +3754,43 @@ namespace SteamWorkshopDoctor
             catch { return null; }
         }
 
+        private int _thumbGen;
+
+        /// <summary>后台顺序解码所有缩略图，避免滚动时在 UI 线程解图</summary>
+        private void StartThumbLoader()
+        {
+            int gen = ++_thumbGen;
+            var list = _items.Where(x => !string.IsNullOrEmpty(x.PreviewPath)).ToList();
+
+            Task.Run(() =>
+            {
+                int n = 0;
+                foreach (WorkshopItem it in list)
+                {
+                    if (gen != _thumbGen) return;
+
+                    bool exists;
+                    lock (_itemsList.Thumbs) { exists = _itemsList.Thumbs.ContainsKey(it.Id); }
+
+                    if (!exists)
+                    {
+                        Image img = LoadThumb(it.PreviewPath);
+                        if (gen != _thumbGen) return;
+                        lock (_itemsList.Thumbs) { _itemsList.Thumbs[it.Id] = img; }
+                    }
+
+                    if (++n % 8 == 0)
+                    {
+                        if (gen != _thumbGen) return;
+                        try { BeginInvoke(new Action(() => _itemsList.RefreshThumbs())); }
+                        catch { return; }
+                    }
+                }
+
+                try { BeginInvoke(new Action(() => _itemsList.RefreshThumbs())); }
+                catch { }
+            });
+        }
         private string AccountId()
         {
             string me = _account.Text.Trim();
@@ -3570,7 +3804,8 @@ namespace SteamWorkshopDoctor
 
             _itemsFinding = f;
             _itemsChanged = false;
-            _thumbs.Clear();
+            lock (_itemsList.Thumbs) { _itemsList.Thumbs.Clear(); }
+            _itemsList.MyAccount = AccountId();
             _items = ItemScanner.Scan(f);
 
             _itemsTitle.Text = "壁纸明细 · " + f.GameName + "（appid " + f.AppId + "）";
@@ -3580,10 +3815,7 @@ namespace SteamWorkshopDoctor
             _itemsPage.Visible = true;
             _itemsPage.BringToFront();
 
-            Ui.DarkScroll(_itemsGrid.Handle);
-            var t = new System.Windows.Forms.Timer { Interval = 150 };
-            t.Tick += (s2, e2) => { t.Stop(); t.Dispose(); Ui.DarkScroll(_itemsGrid.Handle); };
-            t.Start();
+            StartThumbLoader();
         }
 
         private void BackToOverview()
@@ -3618,13 +3850,8 @@ namespace SteamWorkshopDoctor
 
             var rows = q.ToList();
 
-            _itemsGrid.Rows.Clear();
-            foreach (WorkshopItem it in rows)
-            {
-                int i = _itemsGrid.Rows.Add(false, (object)BlankThumb, it.DisplayTitle,
-                    it.AccountText(me), H.Gb(it.SizeBytes), it.StateText);
-                _itemsGrid.Rows[i].Tag = it;
-            }
+            _itemsList.MyAccount = me;
+            _itemsList.SetItems(rows);
 
             int foreign = rows.Count(x => !string.IsNullOrEmpty(x.SubscribedBy) && !x.IsMine(me));
             _itemsSummary.Text = string.Format(
@@ -3634,19 +3861,12 @@ namespace SteamWorkshopDoctor
 
         private WorkshopItem CurrentItem()
         {
-            if (_itemsGrid.CurrentRow == null) return null;
-            return _itemsGrid.CurrentRow.Tag as WorkshopItem;
+            return _itemsList.Selected;
         }
 
         private List<WorkshopItem> CheckedItems()
         {
-            var list = new List<WorkshopItem>();
-            foreach (DataGridViewRow r in _itemsGrid.Rows)
-            {
-                object v = r.Cells["chk"].Value;
-                if (v is bool && (bool)v && r.Tag is WorkshopItem) list.Add((WorkshopItem)r.Tag);
-            }
-            return list;
+            return _itemsList.CheckedItems();
         }
 
         private void PreviewCurrentItem()
@@ -3819,7 +4039,13 @@ namespace SteamWorkshopDoctor
             ShowItems(res.Findings[0]);
             Application.DoEvents();
             return string.Format("items page shown: {0} rows, summary={1}",
-                _itemsGrid.Rows.Count, _itemsSummary.Text);
+                _itemsList.Items.Count, _itemsSummary.Text);
+        }
+
+        public void HeadlessScrollItems(float px)
+        {
+            _itemsList.ScrollBy(px);
+            Application.DoEvents();
         }
 
         public string HeadlessItemsProbe(long appId)
