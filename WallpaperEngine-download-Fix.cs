@@ -2307,7 +2307,7 @@ namespace SteamWorkshopDoctor
     internal static class Legal
     {
         public const string AboutText =
-            "WallpaperEngine-download-Fix  v2.3\r\n" +
+            "WallpaperEngine-download-Fix  v2.5\r\n" +
             "检测并清理 Steam 共享库中「其他账号的创意工坊订阅」被当前账号反复下载的问题。\r\n" +
             "单文件、不联网、无遥测。\r\n\r\n" +
             "壁纸明细：独立页面，带缩略图，可按大小 / 名称 / 归属账号排序，\r\n" +
