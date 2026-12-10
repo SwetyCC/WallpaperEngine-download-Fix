@@ -354,6 +354,28 @@ namespace SteamWorkshopDoctor
         public string SubscribedBy;
         public long BytesToDownload;
         public long SizeBytes;
+
+        public List<string> SubscribedByIds()
+        {
+            var ids = new List<string>();
+            if (string.IsNullOrEmpty(SubscribedBy)) return ids;
+            foreach (string s in SubscribedBy.Split(new[] { ',' }, StringSplitOptions.RemoveEmptyEntries))
+            {
+                string t = s.Trim();
+                if (t.Length > 0) ids.Add(t);
+            }
+            return ids;
+        }
+
+        public bool IsOwnedByAny(HashSet<string> keep)
+        {
+            if (keep == null || keep.Count == 0) return false;
+            foreach (string id in SubscribedByIds())
+            {
+                if (keep.Contains(id)) return true;
+            }
+            return false;
+        }
     }
 
     internal sealed class Finding
@@ -410,6 +432,8 @@ namespace SteamWorkshopDoctor
     {
         public string SteamRoot;
         public string AccountId;
+        public bool AccountManual;
+        public HashSet<string> KeepIds = new HashSet<string>();
         public List<Finding> Findings = new List<Finding>();
         public List<LoopInfo> Loops = new List<LoopInfo>();
         public string Error;
@@ -442,7 +466,7 @@ namespace SteamWorkshopDoctor
             while (j < lines.Length && lines[j].IndexOf('{') < 0) j++;
             j++;
 
-            var idRe = new Regex("^\\s*\"(\\d{6,12})\"\\s*$");
+            var idRe = new Regex("^\\s*\"(\\d+)\"\\s*$");
             while (j < lines.Length)
             {
                 if (Regex.IsMatch(lines[j], "^\\s*\\}\\s*$")) break;
@@ -470,13 +494,13 @@ namespace SteamWorkshopDoctor
                         var b = new VdfBlock { Id = m.Groups[1].Value, Start = start, End = end };
                         for (int k = start; k <= end; k++)
                         {
-                            Match mb = Regex.Match(lines[k], "\"subscribedby\"\\s+\"(\\d+)\"");
-                            if (mb.Success) b.SubscribedBy = mb.Groups[1].Value;
+                            Match mb = Regex.Match(lines[k], "\"subscribedby\"\\s+\"([^\"]*)\"", RegexOptions.IgnoreCase);
+                            if (mb.Success) b.SubscribedBy = mb.Groups[1].Value.Trim();
 
-                            Match mt = Regex.Match(lines[k], "\"BytesToDownload\"\\s+\"(\\d+)\"");
+                            Match mt = Regex.Match(lines[k], "\"BytesToDownload\"\\s+\"(\\d+)\"", RegexOptions.IgnoreCase);
                             if (mt.Success) long.TryParse(mt.Groups[1].Value, out b.BytesToDownload);
 
-                            Match ms = Regex.Match(lines[k], "\"size\"\\s+\"(\\d+)\"");
+                            Match ms = Regex.Match(lines[k], "\"size\"\\s+\"(\\d+)\"", RegexOptions.IgnoreCase);
                             if (ms.Success) long.TryParse(ms.Groups[1].Value, out b.SizeBytes);
                         }
                         list.Add(b);
@@ -560,38 +584,115 @@ namespace SteamWorkshopDoctor
             return libs;
         }
 
+        public static List<string> ParseAccountIds(string raw)
+        {
+            var result = new List<string>();
+            if (string.IsNullOrWhiteSpace(raw)) return result;
+
+            var seen = new HashSet<string>();
+            foreach (string part in raw.Split(new[] { ',', ';', ' ', '\t', '\r', '\n' },
+                                              StringSplitOptions.RemoveEmptyEntries))
+            {
+                string s = part.Trim();
+                long num;
+                if (!long.TryParse(s, out num) || num <= 0) continue;
+
+                // 兼容 17 位 SteamID64 输入，自动转换为 32 位 AccountID
+                if (num > 76561197960265728L)
+                    num -= 76561197960265728L;
+
+                string norm = num.ToString();
+                if (seen.Add(norm)) result.Add(norm);
+            }
+            return result;
+        }
+
         // 返回当前登录账号的 32 位 AccountID（即 subscribedby 的格式）
         public static string CurrentAccountId(string root)
         {
-            if (string.IsNullOrEmpty(root)) return null;
-
+            // 1) Steam 运行中时优先读注册表 ActiveUser（最准确）
             try
             {
-                string lu = Path.Combine(root, @"config\loginusers.vdf");
-                if (File.Exists(lu))
+                if (IsSteamRunning())
                 {
-                    string text = File.ReadAllText(lu);
-                    // 优先找 MostRecent 1
-                    foreach (Match m in Regex.Matches(text, "\"(\\d{17})\"\\s*\\{(.*?)\\n\\s*\\}",
-                                                      RegexOptions.Singleline))
+                    using (RegistryKey k = Registry.CurrentUser.OpenSubKey(@"Software\Valve\Steam\ActiveProcess"))
                     {
-                        if (Regex.IsMatch(m.Groups[2].Value, "\"MostRecent\"\\s+\"1\""))
+                        if (k != null)
                         {
-                            long id64 = long.Parse(m.Groups[1].Value);
-                            return (id64 - 76561197960265728L).ToString();
+                            object val = k.GetValue("ActiveUser");
+                            if (val != null)
+                            {
+                                long active = Convert.ToInt64(val) & 0xFFFFFFFFL;
+                                if (active > 0) return active.ToString();
+                            }
                         }
                     }
                 }
             }
             catch { }
 
-            // 回退：最近修改过的 userdata 目录
+            if (string.IsNullOrEmpty(root)) return null;
+
+            // 2) 读 config\loginusers.vdf：MostRecent=1 > 最新 Timestamp > AutoLogin=1
+            try
+            {
+                string lu = Path.Combine(root, @"config\loginusers.vdf");
+                if (File.Exists(lu))
+                {
+                    string text = File.ReadAllText(lu, Encoding.UTF8);
+                    string mostRecentId = null;
+                    string autoLoginId = null;
+                    string latestTsId = null;
+                    long latestTs = long.MinValue;
+
+                    foreach (Match m in Regex.Matches(text, "\"(\\d{17})\"\\s*\\{(.*?)\\n\\s*\\}",
+                                                      RegexOptions.Singleline))
+                    {
+                        long id64;
+                        if (!long.TryParse(m.Groups[1].Value, out id64) || id64 <= 76561197960265728L)
+                            continue;
+
+                        string accId = (id64 - 76561197960265728L).ToString();
+                        string body = m.Groups[2].Value;
+
+                        if (mostRecentId == null &&
+                            Regex.IsMatch(body, "\"MostRecent\"\\s+\"1\"", RegexOptions.IgnoreCase))
+                        {
+                            mostRecentId = accId;
+                        }
+                        if (autoLoginId == null &&
+                            Regex.IsMatch(body, "\"AutoLogin\"\\s+\"1\"", RegexOptions.IgnoreCase))
+                        {
+                            autoLoginId = accId;
+                        }
+
+                        Match tm = Regex.Match(body, "\"Timestamp\"\\s+\"(\\d+)\"", RegexOptions.IgnoreCase);
+                        if (tm.Success)
+                        {
+                            long ts;
+                            if (long.TryParse(tm.Groups[1].Value, out ts) && ts > latestTs)
+                            {
+                                latestTs = ts;
+                                latestTsId = accId;
+                            }
+                        }
+                    }
+
+                    if (mostRecentId != null) return mostRecentId;
+                    if (latestTsId != null) return latestTsId;
+                    if (autoLoginId != null) return autoLoginId;
+                }
+            }
+            catch { }
+
+            // 3) 回退：最近修改过的纯数字 userdata 目录（排除 0）
             try
             {
                 string ud = Path.Combine(root, "userdata");
                 if (Directory.Exists(ud))
                 {
                     DirectoryInfo d = new DirectoryInfo(ud).GetDirectories()
+                        .Where(x => Regex.IsMatch(x.Name, "^[1-9]\\d*$"))
                         .OrderByDescending(x => x.LastWriteTimeUtc)
                         .FirstOrDefault();
                     if (d != null) return d.Name;
@@ -671,7 +772,7 @@ namespace SteamWorkshopDoctor
 
     internal static class Scanner
     {
-        public static ScanResult Scan(string extraKeepIds, long onlyAppId)
+        public static ScanResult Scan(string manualAccountIds, long onlyAppId)
         {
             var res = new ScanResult();
             try
@@ -683,16 +784,28 @@ namespace SteamWorkshopDoctor
                     return res;
                 }
 
-                res.AccountId = SteamEnv.CurrentAccountId(res.SteamRoot);
-
+                string detected = SteamEnv.CurrentAccountId(res.SteamRoot);
                 var keep = new HashSet<string>();
-                if (!string.IsNullOrEmpty(extraKeepIds))
+
+                if (!string.IsNullOrWhiteSpace(manualAccountIds))
                 {
-                    foreach (string s in extraKeepIds.Split(new[] { ',', ';', ' ' },
-                                                             StringSplitOptions.RemoveEmptyEntries))
-                        keep.Add(s.Trim());
+                    List<string> manual = SteamEnv.ParseAccountIds(manualAccountIds);
+                    if (manual.Count == 0)
+                    {
+                        res.Error = "账号 ID 格式无效，请填写纯数字的 32 位 Steam 账号 ID（或 17 位 SteamID64）。";
+                        return res;
+                    }
+                    foreach (string id in manual) keep.Add(id);
+                    res.AccountId = string.Join(",", manual.ToArray());
+                    res.AccountManual = !string.Equals(res.AccountId, detected, StringComparison.Ordinal);
                 }
-                if (!string.IsNullOrEmpty(res.AccountId)) keep.Add(res.AccountId);
+                else
+                {
+                    res.AccountId = detected;
+                    res.AccountManual = false;
+                    if (!string.IsNullOrEmpty(detected)) keep.Add(detected);
+                }
+                res.KeepIds = keep;
 
                 foreach (string lib in SteamEnv.Libraries(res.SteamRoot))
                 {
@@ -758,10 +871,10 @@ namespace SteamWorkshopDoctor
                 f.Pending++;
                 f.PendingBytes += d.BytesToDownload;
 
-                if (d.SubscribedBy == null || !keep.Contains(d.SubscribedBy))
+                if (!d.IsOwnedByAny(keep))
                 {
                     f.ForeignPending++;
-                    string key = d.SubscribedBy ?? "(空)";
+                    string key = string.IsNullOrEmpty(d.SubscribedBy) ? "(空)" : d.SubscribedBy;
                     if (!f.ForeignAccounts.ContainsKey(key)) f.ForeignAccounts[key] = 0;
                     f.ForeignAccounts[key]++;
                 }
@@ -892,7 +1005,7 @@ namespace SteamWorkshopDoctor
 
                     List<VdfBlock> foreign = details
                         .Where(d => !instIds.Contains(d.Id))
-                        .Where(d => d.SubscribedBy == null || !keep.Contains(d.SubscribedBy))
+                        .Where(d => !d.IsOwnedByAny(keep))
                         .OrderBy(d => d.Start)
                         .ToList();
 
@@ -1032,7 +1145,7 @@ namespace SteamWorkshopDoctor
         public static string Run(string lib, long appId, string keepId)
         {
             var sb = new StringBuilder();
-            var keep = new HashSet<string> { keepId };
+            var keep = new HashSet<string>(SteamEnv.ParseAccountIds(keepId));
 
             Finding before = Scanner.ScanOne(lib, appId, keep);
             if (before == null) return "NO ACF: " + lib;
@@ -1085,7 +1198,14 @@ namespace SteamWorkshopDoctor
 
         public bool IsMine(string me)
         {
-            return !string.IsNullOrEmpty(me) && SubscribedBy == me;
+            if (string.IsNullOrEmpty(me) || string.IsNullOrEmpty(SubscribedBy)) return false;
+            var keep = new HashSet<string>(SteamEnv.ParseAccountIds(me));
+            if (keep.Count == 0) return false;
+            foreach (string s in SubscribedBy.Split(new[] { ',' }, StringSplitOptions.RemoveEmptyEntries))
+            {
+                if (keep.Contains(s.Trim())) return true;
+            }
+            return false;
         }
 
         public string AccountText(string me)
@@ -1837,14 +1957,17 @@ namespace SteamWorkshopDoctor
             backup = f.AcfPath + "." + DateTime.Now.ToString("yyyyMMdd_HHmmss") + ".bak";
             File.Copy(f.AcfPath, backup, true);
 
+            List<string> parsedMe = SteamEnv.ParseAccountIds(me);
+            string targetId = parsedMe.Count > 0 ? string.Join(",", parsedMe.ToArray()) : me;
+
             int changed = 0;
             foreach (VdfBlock b in targets)
             {
                 for (int i = b.Start; i <= b.End; i++)
                 {
-                    if (!Regex.IsMatch(lines[i], "\"subscribedby\"\\s+\"\\d+\"")) continue;
+                    if (!Regex.IsMatch(lines[i], "\"subscribedby\"\\s+\"[^\"]*\"", RegexOptions.IgnoreCase)) continue;
                     lines[i] = Regex.Replace(lines[i],
-                        "(\"subscribedby\"\\s+)\"\\d+\"", "$1\"" + me + "\"");
+                        "(\"subscribedby\"\\s+)\"[^\"]*\"", "$1\"" + targetId + "\"", RegexOptions.IgnoreCase);
                     changed++;
                 }
             }
@@ -2097,6 +2220,7 @@ namespace SteamWorkshopDoctor
     /// <summary>深色圆角输入框</summary>
     internal class GlassInput : Control
     {
+        public event EventHandler Submitted;
         private readonly TextBox _box = new TextBox();
 
         public GlassInput()
@@ -2114,6 +2238,15 @@ namespace SteamWorkshopDoctor
             _box.Location = new Point(10, 7);
             _box.Width = 120;
             _box.TextChanged += (s, e) => OnTextChanged(EventArgs.Empty);
+            _box.KeyDown += (s, e) =>
+            {
+                if (e.KeyCode == Keys.Enter)
+                {
+                    e.SuppressKeyPress = true;
+                    EventHandler h = Submitted;
+                    if (h != null) h(this, EventArgs.Empty);
+                }
+            };
             Controls.Add(_box);
         }
 
@@ -2763,6 +2896,7 @@ namespace SteamWorkshopDoctor
 
             _account.Size = new Size(150, 30);
             _account.Margin = new Padding(0, 4, 8, 0);
+            _account.Submitted += (s, e) => { if (_btnScan.Enabled) RunScan(); };
 
             _btnScan.Text = "重新扫描";
             _btnScan.Size = new Size(100, 32);
@@ -3181,7 +3315,9 @@ namespace SteamWorkshopDoctor
             Log(_onlyWpe.Checked
                 ? "扫描范围: 仅 Wallpaper Engine (431960)"
                 : "扫描范围: 全部创意工坊");
-            Log(string.Format("当前账号: {0}", res.AccountId ?? "(未识别)"));
+            Log(string.Format("当前账号: {0}{1}",
+                res.AccountId ?? "(未识别)",
+                string.IsNullOrEmpty(res.AccountId) ? "" : (res.AccountManual ? " (手动指定)" : " (自动识别)")));
 
             foreach (Finding f in res.Findings.OrderByDescending(x => x.Severity).ThenBy(x => x.AppId))
             {
@@ -3212,8 +3348,7 @@ namespace SteamWorkshopDoctor
                 {
                     foreach (var kv in f.ForeignAccounts)
                     {
-                        if (!string.Equals(kv.Key, res.AccountId))
-                            Log(string.Format("      非本账号 {0} : {1} 项", kv.Key, kv.Value));
+                        Log(string.Format("      非本账号 {0} : {1} 项", kv.Key, kv.Value));
                     }
                 }
             }
@@ -3259,7 +3394,9 @@ namespace SteamWorkshopDoctor
                 _status.Text = "有残留，但没发现他人订阅";
                 _status.ForeColor = Color.FromArgb(255, 234, 200);
                 _dotColor = Ui.Warn;
-                _sub.Text = "存在待下载项或暂存目录，可以顺手清掉。";
+                _sub.Text = staged > 0
+                    ? "存在暂存目录，可以顺手清掉。"
+                    : "存在当前账号的待下载项；若这些实际是别人的订阅，请改右上角「账号 ID」后重新扫描。";
             }
             else
             {
@@ -3293,6 +3430,43 @@ namespace SteamWorkshopDoctor
         {
             if (_last == null) return;
 
+            string accText = _account.Text.Trim();
+            var keep = new HashSet<string>();
+            if (accText.Length > 0)
+            {
+                List<string> parsed = SteamEnv.ParseAccountIds(accText);
+                if (parsed.Count == 0)
+                {
+                    MessageBox.Show(this,
+                        "右上角「账号 ID」格式无效。\n\n请填写纯数字的 32 位 Steam 账号 ID（或 17 位 SteamID64），多个账号可用逗号分隔。",
+                        "账号 ID 无效", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    return;
+                }
+                foreach (string id in parsed) keep.Add(id);
+            }
+            else if (_last.KeepIds != null)
+            {
+                foreach (string id in _last.KeepIds) keep.Add(id);
+            }
+
+            if (keep.Count == 0)
+            {
+                MessageBox.Show(this,
+                    "无法确定当前登录的 Steam 账号 ID，修复有误删风险。\n\n" +
+                    "请在右上角「账号 ID」里手动填写：\n" +
+                    "Steam 目录下 userdata 文件夹里那个纯数字目录名。",
+                    "缺少账号 ID", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+
+            if (_last.KeepIds != null && !keep.SetEquals(_last.KeepIds))
+            {
+                MessageBox.Show(this,
+                    "你修改了右上角的「账号 ID」，当前列表还是旧账号的扫描结果。\n\n请先点击「重新扫描」确认结果后再执行修复。",
+                    "请先重新扫描", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+
             var targets = new List<Finding>();
             foreach (DataGridViewRow row in _grid.Rows)
             {
@@ -3307,16 +3481,6 @@ namespace SteamWorkshopDoctor
             {
                 MessageBox.Show(this, "没有勾选需要修复的项。\n\n只有「含他人订阅」或「暂存残留」的行才可修复。",
                     "无可修复项", MessageBoxButtons.OK, MessageBoxIcon.Information);
-                return;
-            }
-
-            if (_account.Text.Trim().Length == 0 && string.IsNullOrEmpty(_last.AccountId))
-            {
-                MessageBox.Show(this,
-                    "无法确定当前登录的 Steam 账号 ID，修复有误删风险。\n\n" +
-                    "请在右上角「账号 ID」里手动填写：\n" +
-                    "Steam 目录下 userdata 文件夹里那个纯数字目录名。",
-                    "缺少账号 ID", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 return;
             }
 
@@ -3359,11 +3523,6 @@ namespace SteamWorkshopDoctor
                 await Task.Delay(1500);
                 Log("Steam 已关闭。");
             }
-
-            var keep = new HashSet<string>();
-            foreach (string s in _account.Text.Split(new[] { ',', ';', ' ' },
-                     StringSplitOptions.RemoveEmptyEntries))
-                keep.Add(s.Trim());
 
             FixReport rep = await Task.Run(() => Fixer.Fix(targets, keep, m => InvokeLog(m)));
 
@@ -3793,9 +3952,14 @@ namespace SteamWorkshopDoctor
         }
         private string AccountId()
         {
-            string me = _account.Text.Trim();
-            if (me.Length == 0 && _last != null) me = _last.AccountId;
-            return me;
+            string raw = _account.Text.Trim();
+            if (raw.Length > 0)
+            {
+                List<string> parsed = SteamEnv.ParseAccountIds(raw);
+                if (parsed.Count > 0) return string.Join(",", parsed.ToArray());
+            }
+            if (_last != null && !string.IsNullOrEmpty(_last.AccountId)) return _last.AccountId;
+            return "";
         }
 
         private void ShowItems(Finding f)
