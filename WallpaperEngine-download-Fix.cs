@@ -3750,8 +3750,19 @@ internal static class Legal
             ShowItems(res.Findings[0]);
             PerformLayout();
             Application.DoEvents();
-            return string.Format("items page shown: {0} rows, summary={1}",
-                _list.Items.Count, _itemsSub.Text);
+            string counts = "";
+            int keep = _segFilter.Selected;
+            for (int i = 0; i < 4; i++)
+            {
+                _segFilter.Selected = i;
+                ApplyItemsFilter();
+                counts += (i == 0 ? "" : "/") + _list.Items.Count;
+            }
+            _segFilter.Selected = keep;
+            ApplyItemsFilter();
+
+            return string.Format("items page shown: {0} rows, summary={1}, filters={2}",
+                _list.Items.Count, _itemsSub.Text, counts);
         }
 
         public void HeadlessScrollItems(float px)
