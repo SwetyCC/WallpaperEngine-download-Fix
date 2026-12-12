@@ -39,7 +39,7 @@ Grab it from **[Releases](https://github.com/SwetyCC/WallpaperEngine-download-Fi
 | `WallpaperEngine-download-Fix.exe` | The app, single file, double-click to run (built by CI) |
 | `SHA256.txt` | Checksum for the exe above |
 
-Windows 7 SP1+ (.NET Framework 4.x). Portable, no installer, no admin rights.
+Windows 7 SP1+ (.NET Framework 4.x). Portable, no installer. **Administrator rights are required** (the UAC prompt on launch): the app writes `appworkshop_*.acf` inside the Steam library and deletes folders under `content`.
 
 **Source:** use `Source code (zip)` at the bottom of any release page, or `git clone` this repo.
 

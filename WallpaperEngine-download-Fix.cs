@@ -22,9 +22,54 @@ namespace SteamWorkshopDoctor
 {
     internal static class Program
     {
+        // 以管理员身份运行：写 acf、删 content 目录都需要
+        private static bool IsAdministrator()
+        {
+            try
+            {
+                var id = System.Security.Principal.WindowsIdentity.GetCurrent();
+                var p = new System.Security.Principal.WindowsPrincipal(id);
+                return p.IsInRole(System.Security.Principal.WindowsBuiltInRole.Administrator);
+            }
+            catch { return false; }
+        }
+
+        private static bool RelaunchAsAdministrator(string[] args)
+        {
+            try
+            {
+                var psi = new ProcessStartInfo(Application.ExecutablePath);
+                if (args != null && args.Length > 0)
+                    psi.Arguments = string.Join(" ", args);
+                psi.UseShellExecute = true;
+                psi.Verb = "runas";
+                Process.Start(psi);
+                return true;
+            }
+            catch
+            {
+                return false;   // 用户在 UAC 里点了「否」
+            }
+        }
+
         [STAThread]
         private static void Main(string[] args)
         {
+#if REQUIRE_ADMIN
+            if (!IsAdministrator())
+            {
+                if (!RelaunchAsAdministrator(args))
+                {
+                    MessageBox.Show(
+                        "本程序需要管理员权限：要写入 Steam 库下的 appworkshop_*.acf，并删除 content 目录。\r\n\r\n" +
+                        "请右键程序选择「以管理员身份运行」，或在 UAC 提示中选择「是」。",
+                        "需要管理员权限",
+                        MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                }
+                return;
+            }
+#endif
+
             if (args.Length > 0 && args[0].Equals("/selftest", StringComparison.OrdinalIgnoreCase))
             {
                 string outPath = args.Length > 1

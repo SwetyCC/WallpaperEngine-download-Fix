@@ -23,7 +23,7 @@ if (-not (Test-Path $src)) {
 }
 
 $gui = Join-Path $PSScriptRoot 'WallpaperEngine-download-Fix.exe'
-& $csc /nologo /target:winexe /codepage:65001 /optimize+ /out:"$gui" "$src"
+& $csc /nologo /target:winexe /codepage:65001 /optimize+ /define:REQUIRE_ADMIN /win32manifest:"$PSScriptRoot\app.manifest" /out:"$gui" "$src"
 if ($LASTEXITCODE -ne 0) { throw '编译失败' }
 Write-Host "OK -> $gui" -ForegroundColor Green
 

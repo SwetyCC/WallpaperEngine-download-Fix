@@ -33,7 +33,7 @@ csc /nologo /target:winexe /codepage:65001 /optimize+ `
 
 ### 1.2 运行时依赖
 
-.NET Framework 4.x，Windows 7 SP1 及以上系统自带。不需要管理员权限，不需要安装。
+.NET Framework 4.x，Windows 7 SP1 及以上系统自带。需要管理员权限（要写 `appworkshop_*.acf` 并删除 `content` 下的目录），不需要安装。
 
 ### 1.3 持续集成
 
