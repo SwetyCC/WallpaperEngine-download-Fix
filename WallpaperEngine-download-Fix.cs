@@ -1784,6 +1784,170 @@ namespace SteamWorkshopDoctor
         }
     }
 
+    /// <summary>系统控件主题（滚动条等）</summary>
+    internal static class NativeTheme
+    {
+        [System.Runtime.InteropServices.DllImport("uxtheme.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+        private static extern int SetWindowTheme(IntPtr hWnd, string subApp, string subIdList);
+
+        [System.Runtime.InteropServices.DllImport("dwmapi.dll", PreserveSig = true)]
+        private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int value, int size);
+
+        public static void TitleBar(IntPtr hwnd)
+        {
+            if (hwnd == IntPtr.Zero) return;
+            try
+            {
+                int v = Theme.Mode == AppTheme.Dark ? 1 : 0;
+                DwmSetWindowAttribute(hwnd, 20, ref v, 4);
+            }
+            catch { }
+        }
+
+        public static void Apply(IntPtr hwnd)
+        {
+            if (hwnd == IntPtr.Zero) return;
+            try
+            {
+                SetWindowTheme(hwnd, Theme.Mode == AppTheme.Dark ? "DarkMode_Explorer" : "Explorer", null);
+            }
+            catch { }
+        }
+    }
+
+    /// <summary>下拉菜单配色</summary>
+    internal sealed class MenuColors : ProfessionalColorTable
+    {
+        public override Color ToolStripDropDownBackground { get { return Theme.Surface; } }
+        public override Color MenuItemSelected { get { return Theme.Fill; } }
+        public override Color MenuItemSelectedGradientBegin { get { return Theme.Fill; } }
+        public override Color MenuItemSelectedGradientEnd { get { return Theme.Fill; } }
+        public override Color MenuItemBorder { get { return Theme.Fill; } }
+        public override Color ImageMarginGradientBegin { get { return Theme.Surface; } }
+        public override Color ImageMarginGradientMiddle { get { return Theme.Surface; } }
+        public override Color ImageMarginGradientEnd { get { return Theme.Surface; } }
+        public override Color MenuBorder { get { return Theme.Sep; } }
+        public override Color SeparatorDark { get { return Theme.Sep; } }
+        public override Color SeparatorLight { get { return Theme.Sep; } }
+    }
+
+    /// <summary>自绘下拉按钮，替代 ComboBox</summary>
+    internal class PopupButton : Control
+    {
+        public string[] Options = new string[0];
+        public int Selected;
+        public event EventHandler SelectedChanged;
+        private bool _hot;
+
+        public PopupButton()
+        {
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
+                     ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+            SetStyle(ControlStyles.SupportsTransparentBackColor, true);
+            BackColor = Color.Transparent;
+            Height = 30;
+            Font = Theme.FSub;
+            Cursor = Cursors.Hand;
+            MouseEnter += (s, e) => { _hot = true; Invalidate(); };
+            MouseLeave += (s, e) => { _hot = false; Invalidate(); };
+            Theme.Changed += (s, e) => Invalidate();
+        }
+
+        protected override void OnMouseDown(MouseEventArgs e)
+        {
+            ShowMenu();
+            base.OnMouseDown(e);
+        }
+
+        private void ShowMenu()
+        {
+            var m = new ContextMenuStrip
+            {
+                Renderer = new ToolStripProfessionalRenderer(new MenuColors()),
+                BackColor = Theme.Surface,
+                ForeColor = Theme.Label,
+                Font = Theme.FBody,
+                ShowImageMargin = false,
+                DropShadowEnabled = false
+            };
+            for (int i = 0; i < Options.Length; i++)
+            {
+                int idx = i;
+                var item = new ToolStripMenuItem((i == Selected ? "\u2713  " : "     ") + Options[i]);
+                item.ForeColor = Theme.Label;
+                item.Padding = new Padding(2, 4, 12, 4);
+                item.Click += (s, e) =>
+                {
+                    Selected = idx;
+                    Invalidate();
+                    if (SelectedChanged != null) SelectedChanged(this, EventArgs.Empty);
+                };
+                m.Items.Add(item);
+            }
+            m.Show(this, new Point(0, Height + 2));
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            var g = e.Graphics;
+            var r = new Rectangle(0, 0, Width - 1, Height - 1);
+            Draw.Fill(g, r, 8, _hot ? Theme.FillHover : Theme.Surface);
+            Draw.Stroke(g, r, 8, Theme.Sep);
+
+            string text = Selected >= 0 && Selected < Options.Length ? Options[Selected] : "";
+            Draw.Text(g, text, Font, new Rectangle(12, 0, Width - 40, Height), Theme.Label, Draw.LeftMid);
+            Draw.Text(g, "\uE70D", Theme.FGlyphSmall, new Rectangle(Width - 26, 0, 16, Height), Theme.Label3, Draw.CenterMid);
+        }
+    }
+
+    /// <summary>圆角输入框</summary>
+    internal class InputField : Control
+    {
+        private readonly TextBox _box = new TextBox();
+
+        public InputField()
+        {
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
+                     ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+            SetStyle(ControlStyles.SupportsTransparentBackColor, true);
+            BackColor = Color.Transparent;
+            Size = new Size(180, 30);
+            Height = 30;
+
+            _box.BorderStyle = BorderStyle.None;
+            _box.Font = Theme.FBody;
+            _box.Location = new Point(12, 7);
+            _box.TextChanged += (s, e) => OnTextChanged(EventArgs.Empty);
+            Controls.Add(_box);
+            ApplyTheme();
+            Theme.Changed += (s, e) => { ApplyTheme(); Invalidate(); };
+        }
+
+        private void ApplyTheme()
+        {
+            _box.BackColor = Theme.Surface;
+            _box.ForeColor = Theme.Label;
+        }
+
+        public override string Text { get { return _box.Text; } set { _box.Text = value; } }
+
+        public void ApplyNativeTheme() { NativeTheme.Apply(_box.Handle); }
+
+        protected override void OnResize(EventArgs e)
+        {
+            base.OnResize(e);
+            _box.Width = Math.Max(20, Width - 24);
+            _box.Top = (Height - _box.Height) / 2;
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            var g = e.Graphics;
+            var r = new Rectangle(0, 0, Width - 1, Height - 1);
+            Draw.Fill(g, r, 8, Theme.Surface);
+            Draw.Stroke(g, r, 8, Theme.Sep);
+        }
+    }
     /// <summary>统计块</summary>
     internal class StatTile : Control
     {
@@ -2323,6 +2487,9 @@ namespace SteamWorkshopDoctor
 
         public DeclForm(bool acceptMode)
         {
+            Prefs.Load();
+            Theme.Mode = Prefs.Theme == "dark" ? AppTheme.Dark : AppTheme.Light;
+
             Text = acceptMode ? "免责声明" : "关于与免责声明";
             StartPosition = FormStartPosition.CenterParent;
             Size = new Size(760, 640);
@@ -2365,6 +2532,7 @@ namespace SteamWorkshopDoctor
             _body.Text = Legal.Full.Replace("\r\n", "\n").Replace("\n", "\r\n");
             _body.Dock = DockStyle.Fill;
             _body.Select(0, 0);
+            Shown += (s, e) => { NativeTheme.TitleBar(Handle); NativeTheme.Apply(_body.Handle); };
 
             var well = new Panel { Dock = DockStyle.Fill, Padding = new Padding(14, 12, 10, 12), BackColor = Theme.Surface };
             well.Controls.Add(_body);
@@ -2589,6 +2757,8 @@ internal static class Legal
             Controls.Add(title);
             Controls.Add(sub);
 
+            Shown += (s, e) => NativeTheme.TitleBar(Handle);
+
             KeyPreview = true;
             KeyDown += (s, e) => { if (e.KeyCode == Keys.Escape) Close(); };
         }
@@ -2647,6 +2817,7 @@ internal static class Legal
             var well = new Panel { Dock = DockStyle.Fill, Padding = new Padding(14), BackColor = Theme.Surface };
             well.Controls.Add(list);
             card.Controls.Add(well);
+            Shown += (s, e) => { NativeTheme.TitleBar(Handle); NativeTheme.Apply(list.Handle); };
 
             var ok = new AppButton { Text = "继续", Kind = ButtonKind.Prominent, Size = new Size(96, 32) };
             ok.Click += (s, e) => { Confirmed = true; Close(); };
@@ -2689,7 +2860,7 @@ internal static class Legal
         private NavRow _navSettings;
         private Panel _pageSettings;
         private Switch _swOnlyWpe, _swTheme;
-        private TextBox _accBox;
+        private InputField _accBox;
 
         // 概览
         private Label _ovStatus, _ovBody, _ovSub;
@@ -2704,7 +2875,7 @@ internal static class Legal
         private Label _itemsSub, _itemsSel;
         private SearchField _search;
         private Segmented _segFilter;
-        private ComboBox _sort;
+        private PopupButton _sort;
         private AppButton _bPreview, _bFolder, _bConvert, _bDelete, _bDeleteForeign;
 
         // 日志
@@ -2745,17 +2916,9 @@ internal static class Legal
             };
         }
 
-        [System.Runtime.InteropServices.DllImport("dwmapi.dll", PreserveSig = true)]
-        private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int value, int size);
-
         private void ApplyTitleBar()
         {
-            try
-            {
-                int v = Theme.Mode == AppTheme.Dark ? 1 : 0;
-                DwmSetWindowAttribute(Handle, 20, ref v, 4);
-            }
-            catch { }
+            NativeTheme.TitleBar(Handle);
         }
 
         protected override void OnHandleCreated(EventArgs e)
@@ -3075,17 +3238,14 @@ internal static class Legal
                 Location = new Point(0, 14),
                 Tag = "2"
             };
-            _sort = new ComboBox
+            _sort = new PopupButton
             {
-                DropDownStyle = ComboBoxStyle.DropDownList,
-                FlatStyle = FlatStyle.Flat,
-                Font = Theme.FSub,
-                Width = 132,
-                Location = new Point(0, 8)
+                Options = new[] { "大小 大→小", "大小 小→大", "名称 A-Z", "归属账号" },
+                Selected = 0,
+                Size = new Size(132, 30),
+                Location = new Point(0, 7)
             };
-            _sort.Items.AddRange(new object[] { "大小 大→小", "大小 小→大", "名称 A-Z", "归属账号" });
-            _sort.SelectedIndex = 0;
-            _sort.SelectedIndexChanged += (s, e) => ApplyItemsFilter();
+            _sort.SelectedChanged += (s, e) => ApplyItemsFilter();
 
             toolbar.Controls.Add(_search);
             toolbar.Controls.Add(sortLabel);
@@ -3196,11 +3356,9 @@ internal static class Legal
                 Prefs.Save();
             };
 
-            _accBox = new TextBox
+            _accBox = new InputField
             {
-                BorderStyle = BorderStyle.FixedSingle,
-                Font = Theme.FBody,
-                Width = 180,
+                Size = new Size(200, 30),
                 Text = Prefs.AccountOverride
             };
             _accBox.TextChanged += (s, e) =>
@@ -3282,8 +3440,7 @@ internal static class Legal
         private void ApplyThemeToInput()
         {
             if (_accBox == null) return;
-            _accBox.BackColor = Theme.Surface;
-            _accBox.ForeColor = Theme.Label;
+            _accBox.ApplyNativeTheme();
         }
         private Panel BuildLog()
         {
@@ -3342,8 +3499,8 @@ internal static class Legal
             _logBox.ForeColor = Theme.Label2;
 
             ApplyThemeToInput();
-            _sort.BackColor = Theme.Surface;
-            _sort.ForeColor = Theme.Label;
+            if (_logBox != null) NativeTheme.Apply(_logBox.Handle);
+            _sort.Invalidate();
 
             ApplyTree(this);
         }
@@ -3557,7 +3714,7 @@ internal static class Legal
                                   || x.Id.Contains(q));
 
             WorkshopItem[] rows;
-            switch (_sort.SelectedIndex)
+            switch (_sort.Selected)
             {
                 case 1: rows = seq.OrderBy(x => x.SizeBytes).ToArray(); break;
                 case 2: rows = seq.OrderBy(x => x.DisplayTitle, StringComparer.CurrentCulture).ToArray(); break;
