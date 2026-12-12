@@ -48,11 +48,26 @@ Windows 7 SP1+ (.NET Framework 4.x). Portable, no installer, no admin rights.
 ## Usage
 
 1. Run the exe. On first launch you must read and accept the disclaimer.
-2. It scans every Steam library; red/yellow rows are the problem cases.
-3. Tick the rows, click **一键修复 (Fix)**.
-4. It closes Steam, backs up the acf, cleans up, then offers to relaunch Steam.
+2. The **Overview** page scans every Steam library; the status card at the top goes green
+   ("everything is fine") or red ("N foreign subscriptions found").
+3. If something is wrong, click **一键修复 (Fix)** in the top-right corner and confirm.
+4. To inspect individual items, switch to **Wallpapers** in the sidebar.
 
-The **"仅 Wallpaper Engine"** toggle (top right) limits the scan to `appid 431960`.
+Four pages, one sidebar:
+
+| Page | Purpose |
+| --- | --- |
+| Overview | Status, ownership bar, stats, library table, one-click fix |
+| Wallpapers | Thumbnails, owner account, size, bulk actions |
+| Log | What this run did |
+| Settings | Scan scope, account ID, light/dark appearance |
+
+Shortcuts: `F5` rescans, `Ctrl+1/2/3/4` switch pages.
+
+Light and dark appearances are both included; every colour pair was checked against
+WCAG AA (4.5:1) and the choice is remembered.
+
+The **"仅 Wallpaper Engine"** switch lives under Settings and limits the scan to `appid 431960`.
 
 ## What it does
 

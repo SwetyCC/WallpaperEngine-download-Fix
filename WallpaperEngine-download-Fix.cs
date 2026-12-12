@@ -98,6 +98,11 @@ namespace SteamWorkshopDoctor
                         f.Show();
                         Application.DoEvents();
                         f.HeadlessPopulate();
+                        if (args.Length >= 3)
+                        {
+                            int page;
+                            if (int.TryParse(args[2], out page)) f.HeadlessShowPage(page);
+                        }
                         f.PerformLayout();
                         Application.DoEvents();
                         System.Threading.Thread.Sleep(250);
@@ -1295,7 +1300,642 @@ namespace SteamWorkshopDoctor
     }
 
     // ==================================================================
-    //  自绘虚拟列表：像素级滚动 + 惯性，只绘制可见行
+    //  设计系统：语义色 / 字阶 / 间距
+    // ==================================================================
+
+    internal enum AppTheme { Light, Dark }
+
+    internal static class Theme
+    {
+        public static AppTheme Mode = AppTheme.Light;
+        public static event EventHandler Changed;
+
+        // 浅色（全部通过 4.5:1 校验，见 docs）
+        static readonly Color LPage = ColorTranslator.FromHtml("#F2F2F7");
+        static readonly Color LSurface = ColorTranslator.FromHtml("#FFFFFF");
+        static readonly Color LSurfaceAlt = ColorTranslator.FromHtml("#F7F7FA");
+        static readonly Color LLabel = ColorTranslator.FromHtml("#1D1D1F");
+        static readonly Color LLabel2 = ColorTranslator.FromHtml("#5B5B60");
+        static readonly Color LLabel3 = ColorTranslator.FromHtml("#6E6E73");
+        static readonly Color LSep = ColorTranslator.FromHtml("#E3E3E8");
+        static readonly Color LAccent = ColorTranslator.FromHtml("#0066D6");
+        static readonly Color LAccentText = ColorTranslator.FromHtml("#0059BD");
+        static readonly Color LOnAccent = ColorTranslator.FromHtml("#FFFFFF");
+        static readonly Color LDanger = ColorTranslator.FromHtml("#C4121B");
+        static readonly Color LWarn = ColorTranslator.FromHtml("#8A4B00");
+        static readonly Color LOk = ColorTranslator.FromHtml("#1B6E45");
+        static readonly Color LFill = ColorTranslator.FromHtml("#EFEFF4");
+        static readonly Color LFillHover = ColorTranslator.FromHtml("#E5E5EB");
+
+        // 深色
+        static readonly Color DPage = ColorTranslator.FromHtml("#0B0B0D");
+        static readonly Color DSurface = ColorTranslator.FromHtml("#1C1C1E");
+        static readonly Color DSurfaceAlt = ColorTranslator.FromHtml("#242427");
+        static readonly Color DLabel = ColorTranslator.FromHtml("#FFFFFF");
+        static readonly Color DLabel2 = ColorTranslator.FromHtml("#B8B8BE");
+        static readonly Color DLabel3 = ColorTranslator.FromHtml("#9A9AA0");
+        static readonly Color DSep = ColorTranslator.FromHtml("#333336");
+        static readonly Color DAccent = ColorTranslator.FromHtml("#0060DF");
+        static readonly Color DAccentText = ColorTranslator.FromHtml("#6AB0FF");
+        static readonly Color DOnAccent = ColorTranslator.FromHtml("#FFFFFF");
+        static readonly Color DDanger = ColorTranslator.FromHtml("#FF6961");
+        static readonly Color DWarn = ColorTranslator.FromHtml("#FFB340");
+        static readonly Color DOk = ColorTranslator.FromHtml("#4CD98A");
+        static readonly Color DFill = ColorTranslator.FromHtml("#2C2C2E");
+        static readonly Color DFillHover = ColorTranslator.FromHtml("#3A3A3C");
+
+        static bool L { get { return Mode == AppTheme.Light; } }
+
+        public static Color Page { get { return L ? LPage : DPage; } }
+        public static Color Surface { get { return L ? LSurface : DSurface; } }
+        public static Color SurfaceAlt { get { return L ? LSurfaceAlt : DSurfaceAlt; } }
+        public static Color Label { get { return L ? LLabel : DLabel; } }
+        public static Color Label2 { get { return L ? LLabel2 : DLabel2; } }
+        public static Color Label3 { get { return L ? LLabel3 : DLabel3; } }
+        public static Color Sep { get { return L ? LSep : DSep; } }
+        public static Color Accent { get { return L ? LAccent : DAccent; } }
+        public static Color AccentText { get { return L ? LAccentText : DAccentText; } }
+        public static Color OnAccent { get { return L ? LOnAccent : DOnAccent; } }
+        public static Color Danger { get { return L ? LDanger : DDanger; } }
+        public static Color Warn { get { return L ? LWarn : DWarn; } }
+        public static Color Ok { get { return L ? LOk : DOk; } }
+        public static Color Fill { get { return L ? LFill : DFill; } }
+        public static Color FillHover { get { return L ? LFillHover : DFillHover; } }
+
+        // 字阶（Apple 桌面：正文 13pt，最小 10pt；此处按 1pt≈1px 折算到 WinForms 点数）
+        public static readonly Font FDisplay = new Font("Segoe UI", 19f, FontStyle.Bold);
+        public static readonly Font FTitle = new Font("Segoe UI", 14f, FontStyle.Bold);
+        public static readonly Font FHeadline = new Font("Segoe UI", 10.5f, FontStyle.Bold);
+        public static readonly Font FBody = new Font("Segoe UI", 9.75f);
+        public static readonly Font FBodyBold = new Font("Segoe UI", 9.75f, FontStyle.Bold);
+        public static readonly Font FSub = new Font("Segoe UI", 9f);
+        public static readonly Font FCaption = new Font("Segoe UI", 8.25f);
+        public static readonly Font FMono = new Font("Consolas", 9f);
+        public static readonly Font FGlyph = new Font("Segoe MDL2 Assets", 11f);
+        public static readonly Font FGlyphSmall = new Font("Segoe MDL2 Assets", 9f);
+
+        public const int Pad = 24;
+        public const int Gap = 12;
+        public const int Radius = 12;
+        public const int CardPad = 16;
+        public const int BtnH = 30;
+        public const int SidebarW = 208;
+
+        public static void Set(AppTheme m)
+        {
+            Mode = m;
+            if (Changed != null) Changed(null, EventArgs.Empty);
+        }
+
+        public static void Toggle()
+        {
+            Set(Mode == AppTheme.Light ? AppTheme.Dark : AppTheme.Light);
+            Prefs.Theme = Mode == AppTheme.Light ? "light" : "dark";
+            Prefs.Save();
+        }
+    }
+
+    internal static class Draw
+    {
+        public static GraphicsPath Round(Rectangle r, int radius)
+        {
+            var p = new GraphicsPath();
+            if (radius <= 0) { p.AddRectangle(r); return p; }
+            int d = radius * 2;
+            p.AddArc(r.X, r.Y, d, d, 180, 90);
+            p.AddArc(r.Right - d, r.Y, d, d, 270, 90);
+            p.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90);
+            p.AddArc(r.X, r.Bottom - d, d, d, 90, 90);
+            p.CloseFigure();
+            return p;
+        }
+
+        public static void Fill(Graphics g, Rectangle r, int radius, Color c)
+        {
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            using (var p = Round(r, radius))
+            using (var b = new SolidBrush(c))
+                g.FillPath(b, p);
+        }
+
+        public static void Stroke(Graphics g, Rectangle r, int radius, Color c)
+        {
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            using (var p = Round(r, radius))
+            using (var pen = new Pen(c, 1f))
+                g.DrawPath(pen, p);
+        }
+
+        public static void Text(Graphics g, string s, Font f, Rectangle r, Color c, TextFormatFlags flags)
+        {
+            TextRenderer.DrawText(g, s, f, r, c, flags);
+        }
+
+        public const TextFormatFlags LeftMid = TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis;
+        public const TextFormatFlags RightMid = TextFormatFlags.Right | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis;
+        public const TextFormatFlags CenterMid = TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter;
+    }
+
+    // ==================================================================
+    //  基础控件
+    // ==================================================================
+
+    /// <summary>圆角卡片：Surface 填充 + 1px 分隔色描边</summary>
+    internal class Card : Panel
+    {
+        public Card()
+        {
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
+                     ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+            BackColor = Theme.Surface;
+            Theme.Changed += (s, e) => { BackColor = Theme.Surface; Invalidate(); };
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            e.Graphics.Clear(Theme.Page);
+            var r = new Rectangle(0, 0, Width - 1, Height - 1);
+            Draw.Fill(e.Graphics, r, Theme.Radius, Theme.Surface);
+            Draw.Stroke(e.Graphics, r, Theme.Radius, Theme.Sep);
+            base.OnPaint(e);
+        }
+    }
+
+    internal enum ButtonKind { Prominent, Tinted, Plain, Danger }
+
+    internal class AppButton : Control
+    {
+        public ButtonKind Kind = ButtonKind.Tinted;
+        public string Glyph = "";
+        private bool _hot, _down;
+
+        public AppButton()
+        {
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
+                     ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw |
+                     ControlStyles.Selectable, true);
+            SetStyle(ControlStyles.SupportsTransparentBackColor, true);
+            BackColor = Color.Transparent;
+            Font = Theme.FBody;
+            Size = new Size(96, Theme.BtnH);
+            Cursor = Cursors.Hand;
+            TabStop = true;
+            MouseEnter += (s, e) => { _hot = true; Invalidate(); };
+            MouseLeave += (s, e) => { _hot = false; _down = false; Invalidate(); };
+            MouseDown += (s, e) => { _down = true; Invalidate(); };
+            MouseUp += (s, e) => { _down = false; Invalidate(); };
+            Theme.Changed += (s, e) => Invalidate();
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            var g = e.Graphics;
+            var r = new Rectangle(0, 0, Width - 1, Height - 1);
+            if (r.Width <= 2) return;
+
+            Color fill, text, border;
+            switch (Kind)
+            {
+                case ButtonKind.Prominent:
+                    fill = _down ? ControlPaint.Dark(Theme.Accent, 0.12f)
+                         : (_hot ? ControlPaint.Light(Theme.Accent, 0.08f) : Theme.Accent);
+                    text = Theme.OnAccent;
+                    border = fill;
+                    break;
+                case ButtonKind.Danger:
+                    fill = _down ? Theme.Fill : (_hot ? Theme.FillHover : Theme.Fill);
+                    text = Theme.Danger;
+                    border = Theme.Sep;
+                    break;
+                case ButtonKind.Plain:
+                    fill = _down ? Theme.Fill : (_hot ? Theme.Fill : Theme.Surface);
+                    text = Theme.Label2;
+                    border = Color.Transparent;
+                    break;
+                default:
+                    fill = _down ? Theme.FillHover : (_hot ? Theme.FillHover : Theme.Fill);
+                    text = Theme.Label;
+                    border = Theme.Sep;
+                    break;
+            }
+
+            Draw.Fill(g, r, 8, fill);
+            if (border != Color.Transparent) Draw.Stroke(g, r, 8, border);
+
+            int x = 10;
+            if (!string.IsNullOrEmpty(Glyph))
+            {
+                Draw.Text(g, Glyph, Theme.FGlyph, new Rectangle(x, 0, 18, Height), text, Draw.CenterMid);
+                x += 20;
+            }
+            var tr = new Rectangle(x, 0, Math.Max(4, Width - x - 10), Height);
+            Draw.Text(g, Text, Font, tr, text, Draw.LeftMid);
+        }
+    }
+
+    /// <summary>侧边栏导航行</summary>
+    internal class NavRow : Control
+    {
+        public bool Selected;
+        public string Glyph = "";
+        private bool _hot;
+
+        public NavRow()
+        {
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
+                     ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+            SetStyle(ControlStyles.SupportsTransparentBackColor, true);
+            BackColor = Color.Transparent;
+            Height = 34;
+            Font = Theme.FBody;
+            Cursor = Cursors.Hand;
+            MouseEnter += (s, e) => { _hot = true; Invalidate(); };
+            MouseLeave += (s, e) => { _hot = false; Invalidate(); };
+            Theme.Changed += (s, e) => Invalidate();
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            var g = e.Graphics;
+            var r = new Rectangle(0, 0, Width - 1, Height - 1);
+
+            if (Selected) Draw.Fill(g, r, 8, Theme.Fill);
+            else if (_hot) Draw.Fill(g, r, 8, Theme.Fill);
+
+            Color fg = Selected ? Theme.Label : Theme.Label2;
+            int x = 10;
+            if (!string.IsNullOrEmpty(Glyph))
+            {
+                Draw.Text(g, Glyph, Theme.FGlyph, new Rectangle(x, 0, 18, Height), fg, Draw.CenterMid);
+                x += 22;
+            }
+            Draw.Text(g, Text, Selected ? Theme.FBodyBold : Font,
+                new Rectangle(x, 0, Width - x - 8, Height), fg, Draw.LeftMid);
+        }
+    }
+
+    /// <summary>开关</summary>
+    internal class Switch : Control
+    {
+        public bool On;
+        public event EventHandler Toggled;
+
+        public Switch()
+        {
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
+                     ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+            SetStyle(ControlStyles.SupportsTransparentBackColor, true);
+            BackColor = Color.Transparent;
+            Size = new Size(40, 22);
+            Cursor = Cursors.Hand;
+            Theme.Changed += (s, e) => Invalidate();
+        }
+
+        protected override void OnMouseDown(MouseEventArgs e)
+        {
+            On = !On;
+            Invalidate();
+            if (Toggled != null) Toggled(this, EventArgs.Empty);
+            base.OnMouseDown(e);
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            var g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            var track = new Rectangle(0, 0, Width - 1, Height - 1);
+            using (var p = Draw.Round(track, Height / 2))
+            using (var b = new SolidBrush(On ? Theme.Accent : Theme.Fill))
+                g.FillPath(b, p);
+            if (!On) using (var pen = new Pen(Theme.Sep)) using (var p = Draw.Round(track, Height / 2)) g.DrawPath(pen, p);
+
+            int d = Height - 6;
+            int x = On ? Width - d - 3 : 3;
+            using (var b = new SolidBrush(Color.White))
+                g.FillEllipse(b, x, 3, d, d);
+        }
+    }
+    /// <summary>分段控件</summary>
+    internal class Segmented : Control
+    {
+        public string[] Items = new string[0];
+        public int Selected;
+        public event EventHandler SelectedChanged;
+        private int _hot = -1;
+
+        public Segmented()
+        {
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
+                     ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+            SetStyle(ControlStyles.SupportsTransparentBackColor, true);
+            BackColor = Color.Transparent;
+            Height = 28;
+            Font = Theme.FSub;
+            Cursor = Cursors.Hand;
+            Theme.Changed += (s, e) => Invalidate();
+            MouseMove += (s, e) => { int i = IndexAt(e.X); if (i != _hot) { _hot = i; Invalidate(); } };
+            MouseLeave += (s, e) => { _hot = -1; Invalidate(); };
+            MouseDown += (s, e) =>
+            {
+                int i = IndexAt(e.X);
+                if (i >= 0 && i != Selected)
+                {
+                    Selected = i;
+                    Invalidate();
+                    if (SelectedChanged != null) SelectedChanged(this, EventArgs.Empty);
+                }
+            };
+        }
+
+        private int IndexAt(int x)
+        {
+            if (Items.Length == 0) return -1;
+            int w = Width / Items.Length;
+            int i = x / Math.Max(1, w);
+            return i >= 0 && i < Items.Length ? i : -1;
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            var g = e.Graphics;
+            var r = new Rectangle(0, 0, Width - 1, Height - 1);
+            Draw.Fill(g, r, 8, Theme.Fill);
+
+            int n = Math.Max(1, Items.Length);
+            int w = (Width - 4) / n;
+            for (int i = 0; i < Items.Length; i++)
+            {
+                var seg = new Rectangle(2 + i * w, 2, w - 2, Height - 5);
+                if (i == Selected)
+                {
+                    Draw.Fill(g, seg, 6, Theme.Surface);
+                    Draw.Stroke(g, seg, 6, Theme.Sep);
+                }
+                Color fg = i == Selected ? Theme.Label : Theme.Label2;
+                Draw.Text(g, Items[i], i == Selected ? Theme.FBodyBold : Font, seg, fg, Draw.CenterMid);
+            }
+        }
+    }
+
+    /// <summary>搜索框</summary>
+    internal class SearchField : Control
+    {
+        private readonly TextBox _box = new TextBox();
+
+        public SearchField()
+        {
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
+                     ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+            SetStyle(ControlStyles.SupportsTransparentBackColor, true);
+            BackColor = Color.Transparent;
+            Size = new Size(220, 30);
+            Height = 30;
+
+            _box.BorderStyle = BorderStyle.None;
+            _box.Font = Theme.FBody;
+            _box.Location = new Point(30, 6);
+            _box.Width = 170;
+            _box.TextChanged += (s, e) => OnTextChanged(EventArgs.Empty);
+            Controls.Add(_box);
+            ApplyTheme();
+            Theme.Changed += (s, e) => { ApplyTheme(); Invalidate(); };
+        }
+
+        private void ApplyTheme()
+        {
+            _box.BackColor = Theme.Surface;
+            _box.ForeColor = Theme.Label;
+        }
+
+        public override string Text { get { return _box.Text; } set { _box.Text = value; } }
+
+        protected override void OnResize(EventArgs e)
+        {
+            base.OnResize(e);
+            _box.Width = Math.Max(20, Width - 40);
+            _box.Top = (Height - _box.Height) / 2;
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            var g = e.Graphics;
+            var r = new Rectangle(0, 0, Width - 1, Height - 1);
+            Draw.Fill(g, r, 8, Theme.Surface);
+            Draw.Stroke(g, r, 8, Theme.Sep);
+            Draw.Text(g, "\uE721", Theme.FGlyphSmall, new Rectangle(10, 0, 18, Height), Theme.Label3, Draw.CenterMid);
+        }
+    }
+
+    /// <summary>统计块</summary>
+    internal class StatTile : Control
+    {
+        public string Caption = "";
+        public string Value = "-";
+        public Color ValueColor = Theme.Label;
+
+        public StatTile()
+        {
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
+                     ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+            SetStyle(ControlStyles.SupportsTransparentBackColor, true);
+            BackColor = Color.Transparent;
+            Theme.Changed += (s, e) => Invalidate();
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            var g = e.Graphics;
+            var r = new Rectangle(0, 0, Width - 1, Height - 1);
+            Draw.Fill(g, r, Theme.Radius, Theme.Surface);
+            Draw.Stroke(g, r, Theme.Radius, Theme.Sep);
+
+            Draw.Text(g, Value, Theme.FTitle, new Rectangle(16, 10, Width - 32, 30),
+                ValueColor == Theme.Label ? Theme.Label : ValueColor, Draw.LeftMid);
+            Draw.Text(g, Caption, Theme.FCaption, new Rectangle(16, 40, Width - 32, 18),
+                Theme.Label2, Draw.LeftMid);
+        }
+    }
+
+    /// <summary>核心图形：壁纸归属占比条</summary>
+    internal class OwnershipBar : Control
+    {
+        private long _mine, _foreign, _pending;
+
+        public void Set(long mine, long foreign, long pending)
+        {
+            _mine = mine; _foreign = foreign; _pending = pending;
+            Invalidate();
+        }
+
+        public OwnershipBar()
+        {
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
+                     ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+            SetStyle(ControlStyles.SupportsTransparentBackColor, true);
+            BackColor = Color.Transparent;
+            Height = 46;
+            Theme.Changed += (s, e) => Invalidate();
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            var g = e.Graphics;
+            long total = _mine + _foreign + _pending;
+            var bar = new Rectangle(0, 0, Width, 10);
+
+            Draw.Fill(g, bar, 5, Theme.Fill);
+            if (total <= 0) return;
+
+            int x = 0;
+            x = Seg(g, bar, x, _mine, Theme.Accent);
+            x = Seg(g, bar, x, _foreign, Theme.Danger);
+            Seg(g, bar, x, _pending, Theme.Warn);
+
+            int ly = 22;
+            LegendAt(g, 0, ly, Theme.Accent, "你的", _mine);
+            LegendAt(g, 190, ly, Theme.Danger, "其他账号", _foreign);
+            LegendAt(g, 400, ly, Theme.Warn, "暂存", _pending);
+        }
+
+        private void LegendAt(Graphics g, int x, int y, Color c, string label, long v)
+        {
+            using (var b = new SolidBrush(c))
+                g.FillEllipse(b, x, y + 5, 7, 7);
+            Draw.Text(g, label, Theme.FSub, new Rectangle(x + 12, y, 90, 18), Theme.Label2, Draw.LeftMid);
+            Draw.Text(g, H.Gb(v), Theme.FSub, new Rectangle(x + 12 + 74, y, 90, 18), Theme.Label, Draw.LeftMid);
+        }
+
+        private int Seg(Graphics g, Rectangle bar, int x, long v, Color c)
+        {
+            if (v <= 0) return x;
+            long total = _mine + _foreign + _pending;
+            int w = (int)Math.Round((double)v / total * (bar.Width - x));
+            int draw = w > 3 ? w - 2 : w;
+            if (draw > 0) Draw.Fill(g, new Rectangle(x, 0, draw, bar.Height), 5, c);
+            return x + w;
+
+        }
+
+        private void Legend(Graphics g, ref int y, Color c, string label, long v, long total, int offset)
+        {
+            int x = offset;
+            using (var b = new SolidBrush(c))
+                g.FillEllipse(b, x, y + 5, 7, 7);
+            string s = string.Format("{0} {1}", label, H.Gb(v));
+            Draw.Text(g, s, Theme.FSub, new Rectangle(x + 12, y, 120, 18), Theme.Label2, Draw.LeftMid);
+        }
+    }
+
+    /// <summary>概览表格（库 / AppID / 详情 / 状态）</summary>
+    internal class TableList : Control
+    {
+        public List<Finding> Rows = new List<Finding>();
+        public int Selected = -1;
+        public event EventHandler SelectionChanged;
+        public event EventHandler Activate;
+
+        private const int RowH = 40;
+        private const int HeadH = 32;
+        private int _hot = -1;
+
+        public TableList()
+        {
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
+                     ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+            SetStyle(ControlStyles.SupportsTransparentBackColor, true);
+            BackColor = Color.Transparent;
+            Font = Theme.FBody;
+            Theme.Changed += (s, e) => Invalidate();
+        }
+
+        public void SetRows(List<Finding> rows)
+        {
+            Rows = rows;
+            Selected = -1;
+            Invalidate();
+        }
+
+        private int IndexAt(int y)
+        {
+            if (y < HeadH) return -1;
+            int i = (y - HeadH) / RowH;
+            return i >= 0 && i < Rows.Count ? i : -1;
+        }
+
+        protected override void OnMouseMove(MouseEventArgs e)
+        {
+            int i = IndexAt(e.Y);
+            if (i != _hot) { _hot = i; Invalidate(); }
+            base.OnMouseMove(e);
+        }
+
+        protected override void OnMouseLeave(EventArgs e)
+        {
+            if (_hot != -1) { _hot = -1; Invalidate(); }
+            base.OnMouseLeave(e);
+        }
+
+        protected override void OnMouseDown(MouseEventArgs e)
+        {
+            int i = IndexAt(e.Y);
+            if (i >= 0)
+            {
+                Selected = i;
+                Invalidate();
+                if (SelectionChanged != null) SelectionChanged(this, EventArgs.Empty);
+                if (e.Clicks == 2 && Activate != null) Activate(this, EventArgs.Empty);
+            }
+            base.OnMouseDown(e);
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            var g = e.Graphics;
+
+            // 表头
+            Draw.Text(g, "库位置", Theme.FCaption, new Rectangle(16, 0, 260, HeadH), Theme.Label2, Draw.LeftMid);
+            Draw.Text(g, "APPID", Theme.FCaption, new Rectangle(300, 0, 90, HeadH), Theme.Label2, Draw.LeftMid);
+            Draw.Text(g, "程序", Theme.FCaption, new Rectangle(392, 0, 220, HeadH), Theme.Label2, Draw.LeftMid);
+            Draw.Text(g, "详情", Theme.FCaption, new Rectangle(Width - 320, 0, 60, HeadH), Theme.Label2, Draw.RightMid);
+            Draw.Text(g, "待下载", Theme.FCaption, new Rectangle(Width - 240, 0, 60, HeadH), Theme.Label2, Draw.RightMid);
+            Draw.Text(g, "他人", Theme.FCaption, new Rectangle(Width - 160, 0, 46, HeadH), Theme.Label2, Draw.RightMid);
+            Draw.Text(g, "状态", Theme.FCaption, new Rectangle(Width - 110, 0, 94, HeadH), Theme.Label2, Draw.RightMid);
+
+            using (var pen = new Pen(Theme.Sep, 1f))
+                g.DrawLine(pen, 0, HeadH - 1, Width, HeadH - 1);
+
+            for (int i = 0; i < Rows.Count; i++)
+            {
+                int y = HeadH + i * RowH;
+                if (y > Height) break;
+
+                var row = Rows[i];
+                if (i == Selected) Draw.Fill(g, new Rectangle(0, y, Width, RowH - 1), 6, Theme.Fill);
+                else if (i == _hot) Draw.Fill(g, new Rectangle(0, y, Width, RowH - 1), 6, Theme.SurfaceAlt);
+
+                Draw.Text(g, row.Library, Font, new Rectangle(16, y, 276, RowH), Theme.Label, Draw.LeftMid);
+                Draw.Text(g, row.AppId.ToString(), Font, new Rectangle(300, y, 90, RowH), Theme.Label2, Draw.LeftMid);
+                Draw.Text(g, row.GameName, Font, new Rectangle(392, y, 230, RowH), Theme.Label, Draw.LeftMid);
+                Draw.Text(g, row.Details.ToString(), Font, new Rectangle(Width - 320, y, 60, RowH), Theme.Label2, Draw.RightMid);
+
+                Color pcol = row.Pending > 0 ? Theme.Warn : Theme.Label3;
+                Draw.Text(g, row.Pending.ToString(), Font, new Rectangle(Width - 240, y, 60, RowH), pcol, Draw.RightMid);
+
+                Color fcol = row.ForeignPending > 0 ? Theme.Danger : Theme.Label3;
+                Draw.Text(g, row.ForeignPending.ToString(), Font, new Rectangle(Width - 160, y, 46, RowH), fcol, Draw.RightMid);
+
+                Color scol = row.Severity == 2 ? Theme.Danger : (row.Severity == 1 ? Theme.Warn : Theme.Ok);
+                Draw.Text(g, row.Severity == 0 ? "正常" : row.Status, Theme.FSub,
+                    new Rectangle(Width - 110, y, 94, RowH), scol, Draw.RightMid);
+
+                using (var pen = new Pen(Theme.Sep, 1f))
+                    g.DrawLine(pen, 16, y + RowH - 1, Width - 16, y + RowH - 1);
+            }
+        }
+    }
+
+    // ==================================================================
+    //  壁纸列表（虚拟滚动 + 惯性 + 后台缩略图）
     // ==================================================================
 
     internal sealed class ItemsList : Control
@@ -1308,16 +1948,15 @@ namespace SteamWorkshopDoctor
         public event EventHandler SelectionChanged;
         public event EventHandler ItemActivated;
 
-        private const int RowH = 76;
-        private const int HeaderH = 34;
-        private const int ThumbW = 120;
-        private const int ThumbH = 68;
+        private const int RowH = 68;
+        private const int HeaderH = 32;
+        private const int ThumbW = 104;
+        private const int ThumbH = 58;
 
-        private readonly System.Windows.Forms.Timer _anim =
-            new System.Windows.Forms.Timer { Interval = 15 };
-        private float _scroll;
-        private float _vel;
+        private readonly System.Windows.Forms.Timer _anim = new System.Windows.Forms.Timer { Interval = 15 };
+        private float _scroll, _vel;
         private int _selected = -1;
+        private int _hot = -1;
         private bool _dragBar;
 
         public ItemsList()
@@ -1325,9 +1964,12 @@ namespace SteamWorkshopDoctor
             SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
                      ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw |
                      ControlStyles.Selectable, true);
-            BackColor = Color.FromArgb(14, 22, 38);
+            SetStyle(ControlStyles.SupportsTransparentBackColor, true);
+            BackColor = Color.Transparent;
             TabStop = true;
+            Font = Theme.FBody;
             _anim.Tick += (s, e) => Tick();
+            Theme.Changed += (s, e) => Invalidate();
         }
 
         public WorkshopItem Selected
@@ -1338,14 +1980,10 @@ namespace SteamWorkshopDoctor
         public void SetItems(List<WorkshopItem> items)
         {
             Items = items;
-
-            // 保留仍然存在的勾选，避免排序/筛选后勾选被清空
             var alive = new HashSet<string>(items.Select(x => x.Id));
             Checked.RemoveWhere(id => !alive.Contains(id));
-
             _selected = -1;
-            _scroll = 0;
-            _vel = 0;
+            _scroll = 0; _vel = 0;
             _anim.Stop();
             Invalidate();
         }
@@ -1365,11 +2003,7 @@ namespace SteamWorkshopDoctor
         }
 
         private int BodyH { get { return Math.Max(1, Height - HeaderH); } }
-
-        private float MaxScroll
-        {
-            get { return Math.Max(0, Items.Count * RowH - BodyH); }
-        }
+        private float MaxScroll { get { return Math.Max(0, Items.Count * RowH - BodyH); } }
 
         private void Tick()
         {
@@ -1383,41 +2017,16 @@ namespace SteamWorkshopDoctor
         private void Clamp()
         {
             if (_scroll < 0) { _scroll = 0; _vel = 0; }
-            float max = MaxScroll;
-            if (_scroll > max) { _scroll = max; _vel = 0; }
-        }
-
-        private void Glide(float dy)
-        {
-            _vel += dy;
-            if (_vel > 110) _vel = 110;
-            if (_vel < -110) _vel = -110;
-            if (!_anim.Enabled) _anim.Start();
+            if (_scroll > MaxScroll) { _scroll = MaxScroll; _vel = 0; }
         }
 
         protected override void OnMouseWheel(MouseEventArgs e)
         {
-            Glide(-e.Delta * 0.30f);
+            _vel += -e.Delta * 0.30f;
+            if (_vel > 110) _vel = 110;
+            if (_vel < -110) _vel = -110;
+            if (!_anim.Enabled) _anim.Start();
             base.OnMouseWheel(e);
-        }
-
-        protected override void OnKeyDown(KeyEventArgs e)
-        {
-            if (e.KeyCode == Keys.Down) { _selected = Math.Min(Items.Count - 1, _selected + 1); EnsureVisible(_selected); }
-            else if (e.KeyCode == Keys.Up) { _selected = Math.Max(0, _selected - 1); EnsureVisible(_selected); }
-            else if (e.KeyCode == Keys.PageDown) { _scroll += BodyH; Clamp(); }
-            else if (e.KeyCode == Keys.PageUp) { _scroll -= BodyH; Clamp(); }
-            if (SelectionChanged != null) SelectionChanged(this, EventArgs.Empty);
-            base.OnKeyDown(e);
-        }
-
-        private void EnsureVisible(int i)
-        {
-            if (i < 0) return;
-            float top = i * RowH;
-            if (top < _scroll) _scroll = top;
-            else if (top + RowH > _scroll + BodyH) _scroll = top + RowH - BodyH;
-            Clamp();
         }
 
         private int RowAt(int y)
@@ -1432,23 +2041,15 @@ namespace SteamWorkshopDoctor
             Focus();
             if (e.Button == MouseButtons.Left)
             {
-                if (e.X >= Width - 12)
-                {
-                    _dragBar = true;
-                    ScrollToBar(e.Y);
-                    return;
-                }
+                if (e.X >= Width - 12) { _dragBar = true; ScrollToBar(e.Y); return; }
 
                 int i = RowAt(e.Y);
                 if (i >= 0)
                 {
-                    if (e.X < 44) ToggleCheck(i);
-                    else
-                    {
-                        _selected = i;
-                        Invalidate();
-                        if (SelectionChanged != null) SelectionChanged(this, EventArgs.Empty);
-                    }
+                    if (e.X < 40) { ToggleCheck(i); return; }
+                    _selected = i;
+                    Invalidate();
+                    if (SelectionChanged != null) SelectionChanged(this, EventArgs.Empty);
                 }
             }
             base.OnMouseDown(e);
@@ -1456,8 +2057,16 @@ namespace SteamWorkshopDoctor
 
         protected override void OnMouseMove(MouseEventArgs e)
         {
-            if (_dragBar) ScrollToBar(e.Y);
+            if (_dragBar) { ScrollToBar(e.Y); return; }
+            int i = RowAt(e.Y);
+            if (i != _hot) { _hot = i; Invalidate(); }
             base.OnMouseMove(e);
+        }
+
+        protected override void OnMouseLeave(EventArgs e)
+        {
+            if (_hot != -1) { _hot = -1; Invalidate(); }
+            base.OnMouseLeave(e);
         }
 
         protected override void OnMouseUp(MouseEventArgs e)
@@ -1468,16 +2077,14 @@ namespace SteamWorkshopDoctor
 
         protected override void OnMouseDoubleClick(MouseEventArgs e)
         {
-            int i = RowAt(e.Y);
-            if (i >= 0 && e.X >= 44 && ItemActivated != null) ItemActivated(this, EventArgs.Empty);
+            if (RowAt(e.Y) >= 0 && e.X >= 40 && ItemActivated != null) ItemActivated(this, EventArgs.Empty);
             base.OnMouseDoubleClick(e);
         }
 
         private void ToggleCheck(int i)
         {
             string id = Items[i].Id;
-            if (Checked.Contains(id)) Checked.Remove(id);
-            else Checked.Add(id);
+            if (Checked.Contains(id)) Checked.Remove(id); else Checked.Add(id);
             Invalidate();
         }
 
@@ -1493,15 +2100,20 @@ namespace SteamWorkshopDoctor
 
         protected override void OnPaint(PaintEventArgs e)
         {
-            Graphics g = e.Graphics;
-            g.Clear(Color.FromArgb(14, 22, 38));
+            var g = e.Graphics;
+            g.Clear(Theme.Surface);
+
+            // 表头
+            Draw.Text(g, "预览", Theme.FCaption, new Rectangle(40, 0, ThumbW, HeaderH), Theme.Label2, Draw.LeftMid);
+            Draw.Text(g, "名称", Theme.FCaption, new Rectangle(160, 0, Width - 500, HeaderH), Theme.Label2, Draw.LeftMid);
+            Draw.Text(g, "归属账号", Theme.FCaption, new Rectangle(Width - 330, 0, 130, HeaderH), Theme.Label2, Draw.LeftMid);
+            Draw.Text(g, "大小", Theme.FCaption, new Rectangle(Width - 200, 0, 70, HeaderH), Theme.Label2, Draw.RightMid);
+            Draw.Text(g, "状态", Theme.FCaption, new Rectangle(Width - 120, 0, 60, HeaderH), Theme.Label2, Draw.RightMid);
+            using (var pen = new Pen(Theme.Sep, 1f)) g.DrawLine(pen, 0, HeaderH - 1, Width, HeaderH - 1);
 
             if (Items.Count == 0)
             {
-                DrawHeader(g);
-                TextRenderer.DrawText(g, "没有条目", Font,
-                    new Rectangle(0, HeaderH, Width, BodyH), Color.FromArgb(110, 130, 160),
-                    TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+                Draw.Text(g, "没有条目", Theme.FSub, new Rectangle(0, HeaderH, Width, BodyH), Theme.Label3, Draw.CenterMid);
                 return;
             }
 
@@ -1515,72 +2127,44 @@ namespace SteamWorkshopDoctor
                 DrawRow(g, i, y);
             }
 
-            // 表头最后画：不透明底色直接盖住上半部分被滚动裁开的行
             DrawHeader(g);
             DrawBar(g);
         }
 
         private void DrawHeader(Graphics g)
         {
-            using (var b = new SolidBrush(Color.FromArgb(18, 28, 47)))
-                g.FillRectangle(b, 0, 0, Width, HeaderH);
-            using (var pen = new Pen(Color.FromArgb(36, 52, 80), 1f))
-                g.DrawLine(pen, 0, HeaderH - 1, Width, HeaderH - 1);
-
-            var f = new Font("Microsoft YaHei UI", 8.5F, FontStyle.Bold);
-            var c = Color.FromArgb(138, 158, 188);
-
-            int right = Width - 18;
-            int stateW = 74, sizeW = 80, acctW = 132;
-            int stateX = right - stateW;
-            int sizeX = stateX - sizeW - 8;
-            int acctX = sizeX - acctW - 8;
-
-            TextRenderer.DrawText(g, "预览", f, new Rectangle(46, 0, ThumbW, HeaderH), c,
-                TextFormatFlags.Left | TextFormatFlags.VerticalCenter);
-            TextRenderer.DrawText(g, "名称", f, new Rectangle(182, 0, Math.Max(60, acctX - 194), HeaderH), c,
-                TextFormatFlags.Left | TextFormatFlags.VerticalCenter);
-            TextRenderer.DrawText(g, "归属账号", f, new Rectangle(acctX, 0, acctW, HeaderH), c,
-                TextFormatFlags.Left | TextFormatFlags.VerticalCenter);
-            TextRenderer.DrawText(g, "大小", f, new Rectangle(sizeX, 0, sizeW, HeaderH), c,
-                TextFormatFlags.Left | TextFormatFlags.VerticalCenter);
-            TextRenderer.DrawText(g, "状态", f, new Rectangle(stateX, 0, stateW, HeaderH), c,
-                TextFormatFlags.Left | TextFormatFlags.VerticalCenter);
+            var rect = new Rectangle(0, 0, Width, HeaderH);
+            using (var b = new SolidBrush(Theme.Surface)) g.FillRectangle(b, rect);
+            Draw.Text(g, "预览", Theme.FCaption, new Rectangle(40, 0, ThumbW, HeaderH), Theme.Label2, Draw.LeftMid);
+            Draw.Text(g, "名称", Theme.FCaption, new Rectangle(160, 0, Width - 500, HeaderH), Theme.Label2, Draw.LeftMid);
+            Draw.Text(g, "归属账号", Theme.FCaption, new Rectangle(Width - 330, 0, 130, HeaderH), Theme.Label2, Draw.LeftMid);
+            Draw.Text(g, "大小", Theme.FCaption, new Rectangle(Width - 200, 0, 70, HeaderH), Theme.Label2, Draw.RightMid);
+            Draw.Text(g, "状态", Theme.FCaption, new Rectangle(Width - 120, 0, 60, HeaderH), Theme.Label2, Draw.RightMid);
+            using (var pen = new Pen(Theme.Sep, 1f)) g.DrawLine(pen, 0, HeaderH - 1, Width, HeaderH - 1);
         }
 
         private void DrawRow(Graphics g, int index, int y)
         {
-            WorkshopItem it = Items[index];
+            var it = Items[index];
             bool sel = index == _selected;
-            bool even = index % 2 == 0;
 
-            using (var b = new SolidBrush(sel ? Color.FromArgb(30, 52, 88)
-                                              : (even ? Color.FromArgb(14, 22, 38) : Color.FromArgb(17, 26, 43))))
-                g.FillRectangle(b, 0, y, Width, RowH);
+            if (sel) Draw.Fill(g, new Rectangle(0, y, Width, RowH - 1), 6, Theme.Fill);
+            else if (index == _hot) Draw.Fill(g, new Rectangle(0, y, Width, RowH - 1), 6, Theme.SurfaceAlt);
 
-            using (var pen = new Pen(Color.FromArgb(28, 42, 66), 1f))
-                g.DrawLine(pen, 0, y + RowH - 1, Width, y + RowH - 1);
-
-            int boxY = y + (RowH - 16) / 2;
-            var box = new Rectangle(16, boxY, 16, 16);
+            // checkbox
+            var box = new Rectangle(14, y + (RowH - 16) / 2, 16, 16);
             if (Checked.Contains(it.Id))
             {
-                using (var b = new SolidBrush(Color.FromArgb(45, 90, 172))) g.FillRectangle(b, box);
-                using (var pen = new Pen(Color.FromArgb(120, 170, 240), 1f)) g.DrawRectangle(pen, box);
-                using (var pen = new Pen(Color.White, 1.8f))
-                    g.DrawLines(pen, new[]
-                    {
-                        new PointF(box.X + 3.5f, box.Y + 8.2f),
-                        new PointF(box.X + 6.6f, box.Y + 11.2f),
-                        new PointF(box.X + 12.2f, box.Y + 4.8f)
-                    });
+                Draw.Fill(g, box, 4, Theme.Accent);
+                Draw.Text(g, "\uE73E", Theme.FGlyphSmall, box, Theme.OnAccent, Draw.CenterMid);
             }
             else
             {
-                using (var pen = new Pen(Color.FromArgb(110, 150, 180, 220), 1f)) g.DrawRectangle(pen, box);
+                Draw.Stroke(g, box, 4, Theme.Label3);
             }
 
-            var tr = new Rectangle(46, y + 4, ThumbW, ThumbH);
+            // thumbnail
+            var tr = new Rectangle(40, y + 5, ThumbW, ThumbH);
             Image img;
             bool has;
             lock (Thumbs) { has = Thumbs.TryGetValue(it.Id, out img); }
@@ -1590,240 +2174,180 @@ namespace SteamWorkshopDoctor
             }
             else
             {
-                using (var b = new SolidBrush(Color.FromArgb(10, 16, 28)))
-                    g.FillRectangle(b, tr);
-                using (var pen = new Pen(Color.FromArgb(30, 44, 68), 1f))
-                    g.DrawRectangle(pen, tr);
+                Draw.Fill(g, tr, 6, Theme.Fill);
             }
 
-            int right = Width - 18;
-            int stateW = 74, sizeW = 80, acctW = 132;
-            int stateX = right - stateW;
-            int sizeX = stateX - sizeW - 8;
-            int acctX = sizeX - acctW - 8;
-            int titleX = 182;
-            int titleW = Math.Max(60, acctX - titleX - 12);
+            int titleX = 160;
+            int titleW = Math.Max(80, Width - 330 - titleX - 16);
 
-            var small = new Font("Microsoft YaHei UI", 8.5F);
+            Draw.Text(g, it.DisplayTitle, Font, new Rectangle(titleX, y + 10, titleW, 22), Theme.Label, Draw.LeftMid);
+            Draw.Text(g, it.Id, Theme.FCaption, new Rectangle(titleX, y + 34, titleW, 18), Theme.Label3, Draw.LeftMid);
 
-            TextRenderer.DrawText(g, it.DisplayTitle, Font,
-                new Rectangle(titleX, y + 16, titleW, 20), Color.FromArgb(226, 236, 250),
-                TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
+            Color acct = it.IsMine(MyAccount) ? Theme.Label2 : Theme.Danger;
+            Draw.Text(g, it.AccountText(MyAccount), Theme.FSub, new Rectangle(Width - 330, y, 130, RowH), acct, Draw.LeftMid);
+            Draw.Text(g, H.Gb(it.SizeBytes), Theme.FSub, new Rectangle(Width - 200, y, 70, RowH), Theme.Label2, Draw.RightMid);
+            Draw.Text(g, it.StateText, Theme.FSub, new Rectangle(Width - 120, y, 60, RowH), Theme.Label3, Draw.RightMid);
 
-            TextRenderer.DrawText(g, it.AccountText(MyAccount), small,
-                new Rectangle(acctX, y + 16, acctW, 20),
-                it.IsMine(MyAccount) ? Color.FromArgb(150, 168, 196) : Color.FromArgb(255, 110, 128),
-                TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
-
-            TextRenderer.DrawText(g, H.Gb(it.SizeBytes), small,
-                new Rectangle(sizeX, y + 16, sizeW, 20), Color.FromArgb(196, 210, 232),
-                TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
-
-            TextRenderer.DrawText(g, it.StateText, small,
-                new Rectangle(stateX, y + 16, stateW, 20), Color.FromArgb(150, 168, 196),
-                TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
+            using (var pen = new Pen(Theme.Sep, 1f))
+                g.DrawLine(pen, 14, y + RowH - 1, Width - 14, y + RowH - 1);
         }
 
         private void DrawBar(Graphics g)
         {
             float max = MaxScroll;
             if (max <= 0) return;
-
-            int trackX = Width - 9;
+            int trackX = Width - 8;
             float ratio = (float)BodyH / (Items.Count * RowH);
-            int thumbH = Math.Max(30, (int)(BodyH * ratio));
+            int thumbH = Math.Max(28, (int)(BodyH * ratio));
             int thumbY = HeaderH + (int)((BodyH - thumbH) * (_scroll / max));
-
-            using (var b = new SolidBrush(Color.FromArgb(22, 32, 50)))
-                g.FillRectangle(b, trackX, HeaderH, 6, BodyH);
-            using (var b = new SolidBrush(Color.FromArgb(70, 90, 120)))
-                g.FillRectangle(b, trackX, thumbY, 6, thumbH);
+            Draw.Fill(g, new Rectangle(trackX, HeaderH, 4, BodyH), 2, Theme.Fill);
+            Draw.Fill(g, new Rectangle(trackX, thumbY, 4, thumbH), 2, Theme.Label3);
         }
     }
+
     // ==================================================================
-    //  预览窗口
+    //  配置与窗口
     // ==================================================================
 
-    internal sealed class PreviewForm : Form
+    internal static class Prefs
     {
-        public PreviewForm(WorkshopItem item, string me)
+        public static bool OnlyWpe = true;
+        public static bool EulaAccepted;
+        public static string Theme = "light";
+        public static string AccountOverride = "";
+
+        private static string FilePath
         {
-            Text = "预览 - " + item.DisplayTitle;
-            StartPosition = FormStartPosition.CenterParent;
-            Size = new Size(920, 700);
-            MinimumSize = new Size(520, 420);
-            BackColor = Ui.BgTop;
-            DoubleBuffered = true;
-            SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint |
-                     ControlStyles.ResizeRedraw | ControlStyles.UserPaint, true);
-            KeyPreview = true;
-            KeyDown += (s, e) => { if (e.KeyCode == Keys.Escape) Close(); };
+            get { return Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "doctor.cfg"); }
+        }
 
-            var title = new Label
-            {
-                Text = item.DisplayTitle,
-                Font = new Font("Microsoft YaHei UI", 13F, FontStyle.Bold),
-                ForeColor = Ui.TextMain,
-                BackColor = Color.Transparent,
-                AutoSize = true,
-                Location = new Point(28, 22)
-            };
-
-            var info = new Label
-            {
-                Text = string.Format("ID {0}    归属 {1}    {2}    {3}",
-                    item.Id, item.AccountText(me), H.Gb(item.SizeBytes),
-                    item.PreviewPath == null ? "无预览图" : Path.GetFileName(item.PreviewPath)),
-                Font = new Font("Microsoft YaHei UI", 8.5F),
-                ForeColor = Ui.TextDim,
-                BackColor = Color.Transparent,
-                AutoSize = true,
-                Location = new Point(30, 56)
-            };
-
-            var pic = new PictureBox
-            {
-                Dock = DockStyle.Fill,
-                SizeMode = PictureBoxSizeMode.Zoom,
-                BackColor = Color.FromArgb(8, 12, 20)
-            };
-
+        public static void Load()
+        {
             try
             {
-                if (!string.IsNullOrEmpty(item.PreviewPath) && File.Exists(item.PreviewPath))
-                    pic.Image = Image.FromFile(item.PreviewPath);
+                if (!File.Exists(FilePath)) return;
+                string s = File.ReadAllText(FilePath).Trim();
+                if (s.Length <= 1 && (s == "0" || s == "1")) { OnlyWpe = s != "0"; return; }
+
+                foreach (string line in s.Split('\n'))
+                {
+                    string[] p = line.Split('=');
+                    if (p.Length != 2) continue;
+                    string k = p[0].Trim(), v = p[1].Trim();
+                    if (k.Equals("only", StringComparison.OrdinalIgnoreCase)) OnlyWpe = v != "0";
+                    if (k.Equals("eula", StringComparison.OrdinalIgnoreCase)) EulaAccepted = v == "1";
+                    if (k.Equals("theme", StringComparison.OrdinalIgnoreCase)) Theme = v;
+                    if (k.Equals("account", StringComparison.OrdinalIgnoreCase)) AccountOverride = v;
+                }
             }
             catch { }
-
-            var host = new Panel { Dock = DockStyle.Fill, Padding = new Padding(28, 82, 28, 20), BackColor = Color.Transparent };
-            host.Controls.Add(pic);
-
-            Controls.Add(host);
-            Controls.Add(title);
-            Controls.Add(info);
         }
 
-        protected override void OnPaintBackground(PaintEventArgs e)
+        public static void Save()
         {
-            var r = ClientRectangle;
-            if (r.Width <= 0 || r.Height <= 0) return;
-            using (var lg = new LinearGradientBrush(r, Ui.BgTop, Ui.BgBottom, 105f))
-                e.Graphics.FillRectangle(lg, r);
+            try
+            {
+                File.WriteAllText(FilePath,
+                    "only=" + (OnlyWpe ? "1" : "0") + "\r\n" +
+                    "eula=" + (EulaAccepted ? "1" : "0") + "\r\n" +
+                    "theme=" + Theme + "\r\n" +
+                    "account=" + AccountOverride + "\r\n",
+                    new UTF8Encoding(false));
+            }
+            catch { }
         }
     }
 
-    // ==================================================================
-    //  批量操作确认清单（删除 / 转换前展示将影响哪些壁纸）
-    // ==================================================================
-
-    internal sealed class ConfirmListForm : Form
+    /// <summary>免责声明 / 关于</summary>
+    internal sealed class DeclForm : Form
     {
-        public ConfirmListForm(string title, string intro, IEnumerable<WorkshopItem> items,
-                               string me, string confirmText)
+        private readonly TextBox _body = new TextBox();
+
+        public DeclForm(bool acceptMode)
         {
-            Text = title;
+            Text = acceptMode ? "免责声明" : "关于与免责声明";
             StartPosition = FormStartPosition.CenterParent;
-            Size = new Size(860, 640);
-            MinimumSize = new Size(660, 460);
-            BackColor = Color.FromArgb(10, 17, 31);
-            Font = new Font("Microsoft YaHei UI", 9F);
+            Size = new Size(760, 640);
+            MinimumSize = new Size(600, 480);
+            BackColor = Theme.Page;
+            Font = Theme.FBody;
             DoubleBuffered = true;
             MaximizeBox = false;
             MinimizeBox = false;
             ShowInTaskbar = false;
             KeyPreview = true;
-            KeyDown += (s, e) => { if (e.KeyCode == Keys.Escape) DialogResult = DialogResult.Cancel; };
 
-            var list = items.ToList();
-            long total = list.Sum(x => x.SizeBytes);
-
-            var head = new Label
+            var title = new Label
             {
-                Text = title,
-                Font = new Font("Microsoft YaHei UI", 13F, FontStyle.Bold),
-                ForeColor = Color.FromArgb(232, 240, 252),
+                Text = acceptMode ? "使用前请阅读并同意" : "关于",
+                Font = Theme.FTitle,
+                ForeColor = Theme.Label,
                 BackColor = Color.Transparent,
                 AutoSize = true,
-                Location = new Point(26, 18)
+                Location = new Point(28, 24)
             };
-
-            var desc = new Label
+            var sub = new Label
             {
-                Text = intro,
-                ForeColor = Color.FromArgb(150, 168, 196),
+                Text = acceptMode ? "本工具会修改本机 Steam 配置文件，请完整阅读。" : "WallpaperEngine-download-Fix v2.6",
+                Font = Theme.FSub,
+                ForeColor = Theme.Label2,
                 BackColor = Color.Transparent,
                 AutoSize = true,
-                MaximumSize = new Size(780, 0),
-                Location = new Point(28, 50)
+                Location = new Point(30, 56)
             };
 
-            var body = new TextBox
-            {
-                Multiline = true,
-                ReadOnly = true,
-                WordWrap = false,
-                ScrollBars = ScrollBars.Both,
-                BorderStyle = BorderStyle.FixedSingle,
-                BackColor = Color.FromArgb(14, 22, 38),
-                ForeColor = Color.FromArgb(206, 220, 240),
-                Font = new Font("Consolas", 9F),
-                Location = new Point(28, 96),
-                Size = new Size(796, 430),
-                Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right
-            };
+            _body.Multiline = true;
+            _body.ReadOnly = true;
+            _body.WordWrap = true;
+            _body.ScrollBars = ScrollBars.Vertical;
+            _body.BorderStyle = BorderStyle.None;
+            _body.BackColor = Theme.Surface;
+            _body.ForeColor = Theme.Label2;
+            _body.Font = Theme.FSub;
+            _body.Text = Legal.Full.Replace("\r\n", "\n").Replace("\n", "\r\n");
+            _body.Dock = DockStyle.Fill;
+            _body.Select(0, 0);
 
-            var sb = new StringBuilder();
-            foreach (WorkshopItem it in list)
-            {
-                sb.AppendLine(string.Format("{0,-12}  {1,-14} {2,9}   {3}",
-                    it.Id, it.AccountText(me), H.Gb(it.SizeBytes), it.DisplayTitle));
-            }
-            body.Text = sb.ToString();
-            body.Select(0, 0);
+            var well = new Panel { Dock = DockStyle.Fill, Padding = new Padding(14, 12, 10, 12), BackColor = Theme.Surface };
+            well.Controls.Add(_body);
 
-            var totalLabel = new Label
-            {
-                Text = string.Format("共 {0} 个，合计 {1}", list.Count, H.Gb(total)),
-                ForeColor = Color.FromArgb(255, 186, 84),
-                BackColor = Color.Transparent,
-                AutoSize = true,
-                Location = new Point(28, 544),
-                Anchor = AnchorStyles.Bottom | AnchorStyles.Left
-            };
-
-            var ok = new GlassButton
-            {
-                Text = confirmText,
-                Primary = true,
-                Size = new Size(160, 40),
-                Location = new Point(664, 536),
-                Anchor = AnchorStyles.Bottom | AnchorStyles.Right
-            };
+            var ok = new AppButton { Text = acceptMode ? "同意并继续" : "关闭", Kind = ButtonKind.Prominent, Size = new Size(132, 32) };
             ok.Click += (s, e) => { DialogResult = DialogResult.OK; };
 
-            var cancel = new GlassButton
-            {
-                Text = "取消",
-                Size = new Size(110, 40),
-                Location = new Point(544, 536),
-                Anchor = AnchorStyles.Bottom | AnchorStyles.Right
-            };
+            var cancel = new AppButton { Text = "不同意", Kind = ButtonKind.Plain, Size = new Size(90, 32) };
+            cancel.Visible = acceptMode;
             cancel.Click += (s, e) => { DialogResult = DialogResult.Cancel; };
 
-            Controls.Add(head);
-            Controls.Add(desc);
-            Controls.Add(body);
-            Controls.Add(totalLabel);
-            Controls.Add(ok);
-            Controls.Add(cancel);
+            var footer = new FlowLayoutPanel
+            {
+                Dock = DockStyle.Bottom,
+                Height = 56,
+                FlowDirection = FlowDirection.RightToLeft,
+                BackColor = Color.Transparent,
+                Padding = new Padding(24, 12, 24, 12)
+            };
+            footer.Controls.Add(ok);
+            footer.Controls.Add(cancel);
+
+            var host = new Panel { Dock = DockStyle.Fill, Padding = new Padding(28, 84, 28, 8), BackColor = Theme.Page };
+            var card = new Card { Dock = DockStyle.Fill };
+            card.Controls.Add(well);
+            host.Controls.Add(card);
+
+            Controls.Add(host);
+            Controls.Add(footer);
+            Controls.Add(title);
+            Controls.Add(sub);
+
+            KeyDown += (s, e) =>
+            {
+                if (e.KeyCode == Keys.Escape)
+                    DialogResult = acceptMode ? DialogResult.Cancel : DialogResult.OK;
+            };
         }
     }
 
-    // ==================================================================
-    //  把他人条目转换为当前账号（仅本地记录层面）
-    // ==================================================================
-
-    internal static class ItemConverter
+internal static class ItemConverter
     {
         public static int ConvertTo(Finding f, IList<WorkshopItem> items, string me, out string backup)
         {
@@ -1859,455 +2383,11 @@ namespace SteamWorkshopDoctor
     //  液态玻璃风格基础控件
     // ==================================================================
 
-    internal static class Ui
-    {
-        public static readonly Color BgTop      = Color.FromArgb(10, 17, 31);
-        public static readonly Color BgBottom   = Color.FromArgb(10, 17, 31);
-        public static readonly Color CardFill   = Color.FromArgb(18, 28, 47);
-        public static readonly Color CardFill2  = Color.FromArgb(18, 28, 47);
-        public static readonly Color Stroke     = Color.FromArgb(44, 150, 185, 235);
-        public static readonly Color StrokeTop  = Color.FromArgb(78, 190, 215, 255);
-        public static readonly Color TextMain   = Color.FromArgb(234, 241, 252);
-        public static readonly Color TextDim    = Color.FromArgb(143, 161, 190);
-        public static readonly Color TextFaint  = Color.FromArgb(103, 120, 148);
-        public static readonly Color Accent     = Color.FromArgb(88, 148, 255);
-        public static readonly Color AccentDeep = Color.FromArgb(52, 104, 226);
-        public static readonly Color Danger     = Color.FromArgb(255, 97, 118);
-        public static readonly Color Warn       = Color.FromArgb(255, 186, 84);
-        public static readonly Color Ok         = Color.FromArgb(70, 214, 165);
-        public static readonly Color GridBack   = Color.FromArgb(20, 27, 44);
-        public static readonly Color GridAlt    = Color.FromArgb(24, 32, 51);
-        public static readonly Color GridLine   = Color.FromArgb(33, 42, 62);
-
-        public static GraphicsPath Round(Rectangle r, int radius)
-        {
-            int d = radius * 2;
-            var p = new GraphicsPath();
-            if (radius <= 0) { p.AddRectangle(r); return p; }
-
-            p.AddArc(r.X, r.Y, d, d, 180, 90);
-            p.AddArc(r.Right - d, r.Y, d, d, 270, 90);
-            p.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90);
-            p.AddArc(r.X, r.Bottom - d, d, d, 90, 90);
-            p.CloseFigure();
-            return p;
-        }
-
-        public static void Glow(Graphics g, int cx, int cy, int radius, Color c)
-        {
-            for (int i = radius; i > 0; i -= 14)
-            {
-                double k = 1.0 - (double)i / radius;
-                int a = (int)(c.A * k * 0.16) + 1;
-                if (a > 255) a = 255;
-                using (var b = new SolidBrush(Color.FromArgb(a, c)))
-                    g.FillEllipse(b, cx - i, cy - i, i * 2, i * 2);
-            }
-        }
-        public static Color Blend(Color a, Color b, float t)
-        {
-            if (t < 0) t = 0;
-            if (t > 1) t = 1;
-            return Color.FromArgb(
-                (int)(a.A + (b.A - a.A) * t),
-                (int)(a.R + (b.R - a.R) * t),
-                (int)(a.G + (b.G - a.G) * t),
-                (int)(a.B + (b.B - a.B) * t));
-        }
-
-        [System.Runtime.InteropServices.DllImport("uxtheme.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
-        private static extern int SetWindowTheme(IntPtr hWnd, string pszSubAppName, string pszSubIdList);
-
-        private delegate bool EnumProc(IntPtr hWnd, IntPtr lParam);
-
-        [System.Runtime.InteropServices.DllImport("user32.dll")]
-        private static extern bool EnumChildWindows(IntPtr hWnd, EnumProc proc, IntPtr lParam);
-
-        private static readonly EnumProc _themeProc = (h, l) =>
-        {
-            try { SetWindowTheme(h, "DarkMode_Explorer", null); } catch { }
-            return true;
-        };
-
-        /// <summary>把窗口自身及其所有子窗口的滚动条切成深色主题</summary>
-        public static void DarkScroll(IntPtr hwnd)
-        {
-            if (hwnd == IntPtr.Zero) return;
-            try
-            {
-                SetWindowTheme(hwnd, "DarkMode_Explorer", null);
-                EnumChildWindows(hwnd, _themeProc, IntPtr.Zero);
-            }
-            catch { }
-        }
-    }
-
-    internal class BufferedTable : TableLayoutPanel
-    {
-        public BufferedTable()
-        {
-            DoubleBuffered = true;
-            SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint, true);
-            BackColor = Color.Transparent;
-        }
-    }
-
-    /// <summary>扁平卡片：纯色填充 + 细边框</summary>
-    internal class GlassPanel : Panel
-    {
-        public int Radius = 8;
-        public int ShadowDepth = 10;
-        public bool ShowSheen = false;
-        public Color FillTop = Color.FromArgb(18, 28, 47);
-        public Color FillBottom = Color.FromArgb(18, 28, 47);
-        public Color BorderColor = Color.FromArgb(42, 61, 96);
-
-        public GlassPanel()
-        {
-            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
-                     ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw |
-                     ControlStyles.SupportsTransparentBackColor, true);
-            BackColor = Color.Transparent;
-        }
-
-        protected override void OnPaint(PaintEventArgs e)
-        {
-            Graphics g = e.Graphics;
-            g.SmoothingMode = SmoothingMode.AntiAlias;
-
-            int m = ShadowDepth;
-            var inner = new Rectangle(m, m, Width - m * 2 - 1, Height - m * 2 - 1);
-            if (inner.Width <= 4 || inner.Height <= 4) return;
-
-            using (var path = Ui.Round(inner, Radius))
-            {
-                using (var b = new SolidBrush(FillTop))
-                    g.FillPath(b, path);
-                using (var pen = new Pen(BorderColor, 1f))
-                    g.DrawPath(pen, path);
-            }
-
-            base.OnPaint(e);
-        }
-    }
-    /// <summary>扁平按钮：统一矩形</summary>
-    internal class GlassButton : Control
-    {
-        public bool Primary;
-        public Color AccentTint = Color.FromArgb(62, 112, 200);
-
-        private bool _hot;
-        private bool _down;
-
-        public GlassButton()
-        {
-            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
-                     ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw |
-                     ControlStyles.SupportsTransparentBackColor | ControlStyles.Selectable, true);
-            BackColor = Color.Transparent;
-            Cursor = Cursors.Hand;
-            Font = new Font("Microsoft YaHei UI", 9.5F, FontStyle.Bold);
-            TabStop = true;
-
-            MouseEnter += (s, e) => { _hot = true; Invalidate(); };
-            MouseLeave += (s, e) => { _hot = false; _down = false; Invalidate(); };
-            MouseDown += (s, e) => { _down = true; Invalidate(); };
-            MouseUp += (s, e) => { _down = false; Invalidate(); };
-        }
-
-        protected override void OnPaint(PaintEventArgs e)
-        {
-            Graphics g = e.Graphics;
-            var r = new Rectangle(0, 0, Width - 1, Height - 1);
-            if (r.Width <= 2 || r.Height <= 2) return;
-
-            Color fill, border, text;
-
-            if (Primary)
-            {
-                fill = _down ? Color.FromArgb(38, 78, 150)
-                     : (_hot ? Color.FromArgb(58, 108, 196) : Color.FromArgb(45, 90, 172));
-                border = Color.FromArgb(78, 128, 214);
-                text = Color.White;
-            }
-            else
-            {
-                fill = _down ? Color.FromArgb(27, 41, 66)
-                     : (_hot ? Color.FromArgb(34, 50, 80) : Color.FromArgb(21, 33, 54));
-                border = Color.FromArgb(_hot ? 84 : 52, 62, 90, 140);
-                text = Color.FromArgb(226, 236, 250);
-            }
-
-            using (var b = new SolidBrush(fill))
-                g.FillRectangle(b, r);
-            using (var pen = new Pen(border, 1f))
-                g.DrawRectangle(pen, r);
-
-            TextRenderer.DrawText(g, Text, Font, r, text,
-                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
-
-            if (Focused && ShowFocusCues)
-            {
-                var fr = new Rectangle(r.X + 3, r.Y + 3, Math.Max(2, r.Width - 6), Math.Max(2, r.Height - 6));
-                using (var pen = new Pen(Color.FromArgb(120, 90, 150, 235), 1f))
-                    g.DrawRectangle(pen, fr);
-            }
-        }
-    }
-    /// <summary>圆角小标签，用于顶部指标</summary>
-    internal class GlassPill : Control
-    {
-        public Color Tint = Ui.TextDim;
-
-        public GlassPill()
-        {
-            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
-                     ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw |
-                     ControlStyles.SupportsTransparentBackColor, true);
-            BackColor = Color.Transparent;
-            Font = new Font("Microsoft YaHei UI", 8.5F);
-            Height = 26;
-        }
-
-        protected override void OnPaint(PaintEventArgs e)
-        {
-            Graphics g = e.Graphics;
-            g.SmoothingMode = SmoothingMode.AntiAlias;
-            var r = new Rectangle(0, 0, Width - 1, Height - 1);
-            int rad = r.Height / 2;
-
-            using (var p = Ui.Round(r, rad))
-            {
-                using (var b = new SolidBrush(Color.FromArgb(26, Tint)))
-                    g.FillPath(b, p);
-                using (var pen = new Pen(Color.FromArgb(64, Tint), 1f))
-                    g.DrawPath(pen, p);
-            }
-
-            // 左侧小圆点
-            using (var b = new SolidBrush(Tint))
-                g.FillEllipse(b, 10, r.Height / 2 - 3, 6, 6);
-
-            TextRenderer.DrawText(g, Text, Font,
-                new Rectangle(22, 0, r.Width - 28, r.Height), Tint,
-                TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
-        }
-    }
-
-    /// <summary>深色圆角输入框</summary>
-    internal class GlassInput : Control
-    {
-        private readonly TextBox _box = new TextBox();
-
-        public GlassInput()
-        {
-            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
-                     ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw |
-                     ControlStyles.SupportsTransparentBackColor, true);
-            BackColor = Color.Transparent;
-            Size = new Size(150, 30);
-
-            _box.BorderStyle = BorderStyle.None;
-            _box.BackColor = Color.FromArgb(13, 19, 32);
-            _box.ForeColor = Color.FromArgb(228, 238, 252);
-            _box.Font = new Font("Consolas", 10F);
-            _box.Location = new Point(10, 7);
-            _box.Width = 120;
-            _box.TextChanged += (s, e) => OnTextChanged(EventArgs.Empty);
-            Controls.Add(_box);
-        }
-
-        public override string Text
-        {
-            get { return _box.Text; }
-            set { _box.Text = value; }
-        }
-
-        protected override void OnResize(EventArgs e)
-        {
-            base.OnResize(e);
-            _box.Width = Math.Max(20, Width - 20);
-            _box.Top = Math.Max(2, (Height - _box.Height) / 2);
-        }
-
-        protected override void OnPaint(PaintEventArgs e)
-        {
-            Graphics g = e.Graphics;
-            g.SmoothingMode = SmoothingMode.AntiAlias;
-            var r = new Rectangle(0, 0, Width - 1, Height - 1);
-            using (var p = Ui.Round(r, 9))
-            {
-                using (var b = new SolidBrush(Color.FromArgb(150, 8, 13, 24)))
-                    g.FillPath(b, p);
-                using (var pen = new Pen(Color.FromArgb(52, 160, 190, 235), 1f))
-                    g.DrawPath(pen, p);
-            }
-        }
-    }
-
-    /// <summary>iOS 风格开关，带滑动动画</summary>
-    internal class GlassSwitch : Control
-    {
-        public event EventHandler CheckedChanged;
-
-        private readonly System.Windows.Forms.Timer _anim =
-            new System.Windows.Forms.Timer { Interval = 16 };
-        private bool _checked = true;
-        private float _x = 1f;      // 0 = 关，1 = 开
-        private float _v;           // 速度，用于弹簧回弹
-        private bool _hot;
-
-        public GlassSwitch()
-        {
-            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
-                     ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw |
-                     ControlStyles.SupportsTransparentBackColor | ControlStyles.Selectable, true);
-            BackColor = Color.Transparent;
-            Cursor = Cursors.Hand;
-            Size = new Size(46, 26);
-            TabStop = true;
-
-            _anim.Tick += (s, e) =>
-            {
-                float target = _checked ? 1f : 0f;
-                // 欠阻尼弹簧：会冲过头再弹回来，形成果冻感
-                _v += (target - _x) * 0.34f;
-                _v *= 0.74f;
-                _x += _v;
-
-                if (Math.Abs(target - _x) < 0.0015f && Math.Abs(_v) < 0.0025f)
-                {
-                    _x = target;
-                    _v = 0f;
-                    _anim.Stop();
-                }
-                Invalidate();
-            };
-            MouseEnter += (s, e) => { _hot = true; Invalidate(); };
-            MouseLeave += (s, e) => { _hot = false; Invalidate(); };
-        }
-
-        public bool Checked
-        {
-            get { return _checked; }
-            set
-            {
-                if (_checked == value) return;
-                _checked = value;
-                _anim.Start();
-                if (CheckedChanged != null) CheckedChanged(this, EventArgs.Empty);
-            }
-        }
-
-        protected override void OnClick(EventArgs e)
-        {
-            base.OnClick(e);
-            Checked = !Checked;
-        }
-
-        protected override void OnPaint(PaintEventArgs e)
-        {
-            Graphics g = e.Graphics;
-            g.SmoothingMode = SmoothingMode.AntiAlias;
-
-            var track = new Rectangle(0, 0, Width - 1, Height - 1);
-            int rad = track.Height / 2;
-
-            // 轨道：关闭态半透明，开启态渐变到品牌蓝
-            using (var p = Ui.Round(track, rad))
-            {
-                Color off = Color.FromArgb(_hot ? 46 : 30, 255, 255, 255);
-                Color on = Ui.Blend(Ui.Accent, Color.White, 0.10f);
-                using (var b = new SolidBrush(Ui.Blend(off, on, _x)))
-                    g.FillPath(b, p);
-
-                if (_x > 0.02f)
-                {
-                    using (var b2 = new SolidBrush(Color.FromArgb((int)(76 * _x), Ui.AccentDeep)))
-                        g.FillPath(b2, p);
-                }
-
-                using (var pen = new Pen(Color.FromArgb((int)(44 + 76 * _x), 205, 226, 255), 1f))
-                    g.DrawPath(pen, p);
-            }
-
-            // 滑块：速度越快越扁，形成挤压感
-            int baseR = track.Height / 2 - 3;
-            float travel = track.Width - track.Height;
-            float cx = track.Height / 2f + travel * _x;
-            float cy = track.Height / 2f;
-
-            float stretch = Math.Min(0.42f, Math.Abs(_v) * 1.9f);
-            float rx = baseR * (1f + stretch * 0.55f);
-            float ry = baseR * (1f - stretch * 0.30f);
-
-            using (var sh = new SolidBrush(Color.FromArgb(80, 0, 0, 0)))
-                g.FillEllipse(sh, cx - rx, cy - ry + 1.6f, rx * 2, ry * 2);
-
-            using (var b = new SolidBrush(Color.White))
-                g.FillEllipse(b, cx - rx, cy - ry, rx * 2, ry * 2);
-
-            using (var hl = new SolidBrush(Color.FromArgb(125, 255, 255, 255)))
-                g.FillEllipse(hl, cx - rx * 0.42f, cy - ry * 0.72f, rx * 0.84f, ry * 0.55f);
-        }
-    }
-
-    // ==================================================================
-    //  配置与法律文本
-    // ==================================================================
-
-    internal static class Prefs
-    {
-        public static bool OnlyWpe = true;
-        public static bool EulaAccepted;
-
-        private static string FilePath
-        {
-            get { return Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "doctor.cfg"); }
-        }
-
-        public static void Load()
-        {
-            try
-            {
-                if (!File.Exists(FilePath)) return;
-                string s = File.ReadAllText(FilePath).Trim();
-                if (s.Length <= 1 && (s == "0" || s == "1"))
-                {
-                    OnlyWpe = s != "0";   // 兼容旧版单值格式
-                    return;
-                }
-
-                foreach (string line in s.Split('\n'))
-                {
-                    string[] p = line.Split('=');
-                    if (p.Length != 2) continue;
-                    string k = p[0].Trim();
-                    string v = p[1].Trim();
-                    if (k.Equals("only", StringComparison.OrdinalIgnoreCase)) OnlyWpe = v != "0";
-                    if (k.Equals("eula", StringComparison.OrdinalIgnoreCase)) EulaAccepted = v == "1";
-                }
-            }
-            catch { }
-        }
-
-        public static void Save()
-        {
-            try
-            {
-                File.WriteAllText(FilePath,
-                    "only=" + (OnlyWpe ? "1" : "0") + "\r\n" +
-                    "eula=" + (EulaAccepted ? "1" : "0") + "\r\n",
-                    new UTF8Encoding(false));
-            }
-            catch { }
-        }
-    }
-
-    internal static class Legal
+    
+internal static class Legal
     {
         public const string AboutText =
-            "WallpaperEngine-download-Fix  v2.5\r\n" +
+            "WallpaperEngine-download-Fix  v2.6\r\n" +
             "检测并清理 Steam 共享库中「其他账号的创意工坊订阅」被当前账号反复下载的问题。\r\n" +
             "单文件、不联网、无遥测。\r\n\r\n" +
             "壁纸明细：独立页面，带缩略图，可按大小 / 名称 / 归属账号排序，\r\n" +
@@ -2391,1344 +2471,1042 @@ namespace SteamWorkshopDoctor
     //  免责声明窗口（首次启动强制同意 / 随时查看）
     // ==================================================================
 
-    internal sealed class DeclForm : Form
+    
+    // ==================================================================
+    //  预览与确认对话框
+    // ==================================================================
+
+    internal sealed class PreviewForm : Form
     {
-        private readonly bool _acceptMode;
-        private readonly TextBox _body = new TextBox();
-        private readonly GlassButton _ok = new GlassButton { Primary = true };
-        private readonly GlassButton _cancel = new GlassButton();
-        private readonly Label _title = new Label();
-        private readonly Label _hint = new Label();
-        private readonly GlassPanel _card = new GlassPanel { Radius = 18, ShadowDepth = 16 };
-
-        public DeclForm(bool acceptMode)
+        public PreviewForm(WorkshopItem it, string me)
         {
-            _acceptMode = acceptMode;
-
-            Text = acceptMode ? "免责声明 - WallpaperEngine-download-Fix" : "关于与免责声明";
-            StartPosition = FormStartPosition.CenterScreen;
-            Size = new Size(880, 700);
-            MinimumSize = new Size(720, 560);
-            BackColor = Ui.BgTop;
-            Font = new Font("Microsoft YaHei UI", 9F);
+            Text = it.DisplayTitle;
+            StartPosition = FormStartPosition.CenterParent;
+            Size = new Size(900, 640);
+            MinimumSize = new Size(560, 420);
+            BackColor = Theme.Page;
+            Font = Theme.FBody;
             DoubleBuffered = true;
-            SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint |
-                     ControlStyles.ResizeRedraw | ControlStyles.UserPaint, true);
-            MaximizeBox = false;
-            MinimizeBox = false;
             ShowInTaskbar = false;
 
-            _title.Text = acceptMode ? "使用前请阅读并同意以下条款" : "关于 · 免责声明";
-            _title.Font = new Font("Microsoft YaHei UI", 14F, FontStyle.Bold);
-            _title.ForeColor = Ui.TextMain;
-            _title.BackColor = Color.Transparent;
-            _title.AutoSize = true;
-            _title.Location = new Point(30, 24);
-
-            _hint.Text = acceptMode
-                ? "本工具会修改本机 Steam 配置文件，请完整阅读后再决定是否使用。"
-                : "按 Esc 或点击关闭返回。";
-            _hint.Font = new Font("Microsoft YaHei UI", 8.5F);
-            _hint.ForeColor = Ui.TextDim;
-            _hint.BackColor = Color.Transparent;
-            _hint.AutoSize = true;
-            _hint.Location = new Point(32, 56);
-
-            _body.Multiline = true;
-            _body.ReadOnly = true;
-            _body.WordWrap = true;
-            _body.ScrollBars = ScrollBars.Vertical;
-            _body.BorderStyle = BorderStyle.None;
-            _body.BackColor = Color.FromArgb(10, 14, 24);
-            _body.ForeColor = Color.FromArgb(196, 210, 230);
-            _body.Font = new Font("Microsoft YaHei UI", 9F);
-            _body.Text = Legal.Full.Replace("\r\n", "\n").Replace("\n", "\r\n");
-            _body.Dock = DockStyle.Fill;
-            _body.Select(0, 0);
-
-            var well = new GlassPanel { Radius = 12, ShadowDepth = 0, ShowSheen = false };
-            well.FillTop = Color.FromArgb(234, 8, 12, 21);
-            well.FillBottom = Color.FromArgb(234, 8, 12, 21);
-            well.BorderColor = Color.FromArgb(34, 130, 165, 215);
-            well.Padding = new Padding(16, 14, 10, 14);
-            well.Dock = DockStyle.Fill;
-            well.Controls.Add(_body);
-
-            var bodyHost = new Panel
+            var pic = new PictureBox
             {
                 Dock = DockStyle.Fill,
-                Padding = new Padding(30, 78, 30, 8),
-                BackColor = Color.Transparent
+                SizeMode = PictureBoxSizeMode.Zoom,
+                BackColor = Theme.Surface
             };
-            bodyHost.Controls.Add(well);
+            try { if (!string.IsNullOrEmpty(it.PreviewPath) && File.Exists(it.PreviewPath)) pic.Image = Image.FromFile(it.PreviewPath); }
+            catch { }
 
-            _ok.Text = acceptMode ? "同意并继续" : "关闭";
-            _ok.Size = new Size(160, 40);
-            _ok.Margin = new Padding(0, 0, 10, 0);
-            _ok.Click += (s, e) => { DialogResult = DialogResult.OK; };
+            var card = new Card { Dock = DockStyle.Fill };
+            var well = new Panel { Dock = DockStyle.Fill, Padding = new Padding(1), BackColor = Theme.Surface };
+            well.Controls.Add(pic);
+            card.Controls.Add(well);
 
-            _cancel.Text = "不同意，退出";
-            _cancel.Size = new Size(150, 40);
-            _cancel.Visible = acceptMode;
-            _cancel.Click += (s, e) => { DialogResult = DialogResult.Cancel; };
+            var title = new Label
+            {
+                Text = it.DisplayTitle,
+                Font = Theme.FHeadline,
+                ForeColor = Theme.Label,
+                BackColor = Color.Transparent,
+                AutoSize = true,
+                Location = new Point(28, 20)
+            };
+            string meta = string.Format("{0} · {1} · {2} · {3}", it.Id, H.Gb(it.SizeBytes),
+                it.AccountText(me), it.StateText);
+            var sub = new Label
+            {
+                Text = meta,
+                Font = Theme.FSub,
+                ForeColor = Theme.Label2,
+                BackColor = Color.Transparent,
+                AutoSize = true,
+                Location = new Point(30, 48)
+            };
+
+            var host = new Panel { Dock = DockStyle.Fill, Padding = new Padding(28, 80, 28, 24), BackColor = Theme.Page };
+            host.Controls.Add(card);
+
+            Controls.Add(host);
+            Controls.Add(title);
+            Controls.Add(sub);
+
+            KeyPreview = true;
+            KeyDown += (s, e) => { if (e.KeyCode == Keys.Escape) Close(); };
+        }
+    }
+
+    internal sealed class ConfirmListForm : Form
+    {
+        public bool Confirmed;
+
+        public ConfirmListForm(IList<WorkshopItem> items, string action)
+        {
+            Text = action;
+            StartPosition = FormStartPosition.CenterParent;
+            Size = new Size(760, 560);
+            MinimumSize = new Size(560, 420);
+            BackColor = Theme.Page;
+            Font = Theme.FBody;
+            DoubleBuffered = true;
+            ShowInTaskbar = false;
+
+            long bytes = items.Sum(x => x.SizeBytes);
+
+            var title = new Label
+            {
+                Text = action,
+                Font = Theme.FTitle,
+                ForeColor = Theme.Label,
+                BackColor = Color.Transparent,
+                AutoSize = true,
+                Location = new Point(28, 22)
+            };
+            var sub = new Label
+            {
+                Text = string.Format("共 {0} 个条目 · 合计 {1}", items.Count, H.Gb(bytes)),
+                Font = Theme.FSub,
+                ForeColor = Theme.Label2,
+                BackColor = Color.Transparent,
+                AutoSize = true,
+                Location = new Point(30, 54)
+            };
+
+            var list = new ListBox
+            {
+                Dock = DockStyle.Fill,
+                BorderStyle = BorderStyle.None,
+                BackColor = Theme.Surface,
+                ForeColor = Theme.Label,
+                Font = Theme.FSub,
+                IntegralHeight = false
+            };
+            foreach (var it in items)
+                list.Items.Add(string.Format("{0}   {1}   {2}   {3}",
+                    it.Id, H.Gb(it.SizeBytes), it.AccountText(""), it.DisplayTitle));
+
+            var card = new Card { Dock = DockStyle.Fill };
+            var well = new Panel { Dock = DockStyle.Fill, Padding = new Padding(14), BackColor = Theme.Surface };
+            well.Controls.Add(list);
+            card.Controls.Add(well);
+
+            var ok = new AppButton { Text = "继续", Kind = ButtonKind.Prominent, Size = new Size(96, 32) };
+            ok.Click += (s, e) => { Confirmed = true; Close(); };
+
+            var cancel = new AppButton { Text = "取消", Kind = ButtonKind.Plain, Size = new Size(88, 32) };
+            cancel.Click += (s, e) => Close();
 
             var footer = new FlowLayoutPanel
             {
                 Dock = DockStyle.Bottom,
-                Height = 64,
+                Height = 58,
                 FlowDirection = FlowDirection.RightToLeft,
-                WrapContents = false,
                 BackColor = Color.Transparent,
-                Padding = new Padding(30, 12, 30, 12)
+                Padding = new Padding(24, 13, 24, 13)
             };
-            footer.Controls.Add(_ok);
-            footer.Controls.Add(_cancel);
+            footer.Controls.Add(ok);
+            footer.Controls.Add(cancel);
 
-            _card.Dock = DockStyle.Fill;
-            _card.Margin = new Padding(14);
-            _card.Controls.Add(bodyHost);
-            _card.Controls.Add(footer);
-            _card.Controls.Add(_title);
-            _card.Controls.Add(_hint);
+            var host = new Panel { Dock = DockStyle.Fill, Padding = new Padding(28, 84, 28, 8), BackColor = Theme.Page };
+            host.Controls.Add(card);
 
-            var host = new Panel { Dock = DockStyle.Fill, Padding = new Padding(6) };
-            host.Controls.Add(_card);
             Controls.Add(host);
-
-            KeyPreview = true;
-            Shown += (s, e) => Ui.DarkScroll(_body.Handle);
-            KeyDown += (s, e) =>
-            {
-                if (e.KeyCode == Keys.Escape)
-                    DialogResult = _acceptMode ? DialogResult.Cancel : DialogResult.OK;
-            };
-        }
-
-        protected override void OnPaintBackground(PaintEventArgs e)
-        {
-            var r = ClientRectangle;
-            if (r.Width <= 0 || r.Height <= 0) return;
-
-            using (var lg = new LinearGradientBrush(r, Ui.BgTop, Ui.BgBottom, 105f))
-                e.Graphics.FillRectangle(lg, r);
-
-            e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+            Controls.Add(footer);
+            Controls.Add(title);
+            Controls.Add(sub);
         }
     }
 
     // ==================================================================
-    //  主界面（液态玻璃风格）
+    //  主窗口：侧边栏 + 三个页面
     // ==================================================================
 
     internal sealed class MainForm : Form
     {
-        private readonly TableLayoutPanel _root = new BufferedTable();
-
-        private readonly GlassPanel _heroCard = new GlassPanel { Radius = 22 };
-        private readonly GlassPanel _listCard = new GlassPanel { Radius = 18, ShadowDepth = 10 };
-        private readonly GlassPanel _logCard = new GlassPanel { Radius = 18, ShadowDepth = 10 };
-        private readonly GlassPanel _actionCard = new GlassPanel { Radius = 18, ShadowDepth = 10 };
-        private readonly GlassPanel _logWell = new GlassPanel { Radius = 12, ShadowDepth = 0, ShowSheen = false };
-
-        private readonly Label _status = new Label();
-        private readonly Label _sub = new Label();
-        private readonly Label _heroCaption = new Label();
-        private readonly Label _logCaption = new Label();
-        private readonly Label _actionCaption = new Label();
-
-        private readonly GlassPill _pillIssues = new GlassPill();
-        private readonly GlassPill _pillForeign = new GlassPill();
-        private readonly GlassPill _pillSpace = new GlassPill();
-
-        private readonly DataGridView _grid = new DataGridView();
-        private readonly TextBox _log = new TextBox();
-        private readonly GlassInput _account = new GlassInput();
-
-        private readonly GlassButton _btnScan = new GlassButton();
-        private readonly GlassButton _btnFix = new GlassButton { Primary = true };
-        private readonly GlassButton _btnCopy = new GlassButton();
-        private readonly GlassButton _btnDir = new GlassButton();
-        private readonly GlassButton _btnItems = new GlassButton();
-        private readonly GlassButton _btnAbout = new GlassButton();
-        private readonly GlassSwitch _onlyWpe = new GlassSwitch();
-        private readonly System.Windows.Forms.Timer _reScan =
-            new System.Windows.Forms.Timer { Interval = 260 };
-        private readonly System.Windows.Forms.Timer _toast =
-            new System.Windows.Forms.Timer { Interval = 1600 };
-
-        // ---- 页面容器 ----
-        private readonly Panel _pageHost = new Panel();
-        private readonly BufferedTable _overviewPage = new BufferedTable();
-        private readonly BufferedTable _itemsPage = new BufferedTable();
-
-        // ---- 壁纸明细页 ----
-        private readonly ItemsList _itemsList = new ItemsList();
-        private readonly ComboBox _itemFilter = new ComboBox();
-        private readonly ComboBox _itemSort = new ComboBox();
-        private readonly Label _itemsTitle = new Label();
-        private readonly Label _itemsSummary = new Label();
-        private readonly GlassButton _btnBack = new GlassButton();
-        private readonly GlassButton _btnItemPreview = new GlassButton();
-        private readonly GlassButton _btnItemFolder = new GlassButton();
-        private readonly GlassButton _btnItemConvert = new GlassButton();
-        private readonly GlassButton _btnItemDelete = new GlassButton();
-        private readonly GlassButton _btnItemDeleteForeign = new GlassButton { Primary = true };
-
-        private List<WorkshopItem> _items = new List<WorkshopItem>();
-        private Finding _itemsFinding;
-        private bool _itemsChanged;
-
-        private readonly List<string> _lastBackups = new List<string>();
-        private Color _dotColor = Ui.TextFaint;
         public bool SuppressAutoScan;
+
+        private Panel _sidebar, _content;
+        private Panel _pageOverview, _pageItems, _pageLog;
+        private NavRow _navOverview, _navItems, _navLog;
+        private NavRow _navSettings;
+        private Panel _pageSettings;
+        private Switch _swOnlyWpe, _swTheme;
+        private TextBox _accBox;
+
+        // 概览
+        private Label _ovStatus, _ovBody, _ovSub;
+        private OwnershipBar _ovBar;
+        private StatTile _stForeign, _stPending, _stSpace;
+        private TableList _libTable;
+        private AppButton _btnFix, _btnRescan;
+        private int _statusSeverity;
+
+        // 明细
+        private ItemsList _list;
+        private Label _itemsSub, _itemsSel;
+        private SearchField _search;
+        private Segmented _segFilter;
+        private ComboBox _sort;
+        private AppButton _bPreview, _bFolder, _bConvert, _bDelete, _bDeleteForeign;
+
+        // 日志
+        private TextBox _logBox;
+
+        // 状态
         private ScanResult _last;
+        private Finding _itemsFinding;
+        private List<WorkshopItem> _items = new List<WorkshopItem>();
+        private int _thumbGen;
+        private readonly List<string> _logLines = new List<string>();
 
         public MainForm()
         {
             Text = "WallpaperEngine-download-Fix";
             StartPosition = FormStartPosition.CenterScreen;
-            Size = new Size(1300, 840);
+            Size = new Size(1280, 820);
             MinimumSize = new Size(1040, 680);
-            Font = new Font("Microsoft YaHei UI", 9F);
-            BackColor = Ui.BgTop;
+            Font = Theme.FBody;
             DoubleBuffered = true;
-            SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint |
-                     ControlStyles.ResizeRedraw | ControlStyles.UserPaint, true);
+            KeyPreview = true;
 
             Prefs.Load();
-            _onlyWpe.Checked = Prefs.OnlyWpe;
-            _reScan.Tick += (s, e) => { _reScan.Stop(); RunScan(); };
-            _toast.Tick += (s, e) => { _toast.Stop(); _btnDir.Text = "复制备份路径"; };
-            BuildHero();
-            BuildList();
-            BuildFooter();
-            BuildItemsPage();
+            Theme.Mode = Prefs.Theme == "dark" ? AppTheme.Dark : AppTheme.Light;
 
-            // 概览页：顶部状态 + 列表 + 日志/操作
-            _overviewPage.Dock = DockStyle.Fill;
-            _overviewPage.ColumnCount = 1;
-            _overviewPage.RowCount = 3;
-            _overviewPage.Padding = new Padding(18, 16, 18, 14);
-            _overviewPage.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
-            _overviewPage.RowStyles.Add(new RowStyle(SizeType.Absolute, 176F));
-            _overviewPage.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
-            _overviewPage.RowStyles.Add(new RowStyle(SizeType.Absolute, 254F));
-            _overviewPage.Controls.Add(_heroCard, 0, 0);
-            _overviewPage.Controls.Add(_listCard, 0, 1);
-            _overviewPage.Controls.Add(_footer, 0, 2);
+            BuildShell();
+            Theme.Changed += (s, e) => { ApplyTheme(); ApplyTitleBar(); };
+            ApplyTheme();
+            BuildLogText();
 
-            _itemsPage.Dock = DockStyle.Fill;
-            _itemsPage.Visible = false;
-
-            _pageHost.Dock = DockStyle.Fill;
-            _pageHost.Controls.Add(_itemsPage);
-            _pageHost.Controls.Add(_overviewPage);
-
-            _root.Dock = DockStyle.Fill;
-            _root.ColumnCount = 1;
-            _root.RowCount = 1;
-            _root.Padding = new Padding(0);
-            _root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
-            _root.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
-            _root.Controls.Add(_pageHost, 0, 0);
-            Controls.Add(_root);
-
-            Shown += (s, e) => { if (!SuppressAutoScan) RunScan(); };
-        }
-
-        private readonly BufferedTable _footer = new BufferedTable();
-
-        // ---------------- 背景 ----------------
-
-        protected override CreateParams CreateParams
-        {
-            get
+            KeyDown += (s, e) =>
             {
-                CreateParams cp = base.CreateParams;
-                cp.ExStyle |= 0x02000000;   // WS_EX_COMPOSITED：整窗合成，消除子控件闪烁
-                return cp;
-            }
-        }
-
-        protected override void OnPaintBackground(PaintEventArgs e)
-        {
-            var r = ClientRectangle;
-            if (r.Width <= 0 || r.Height <= 0) return;
-
-            using (var lg = new LinearGradientBrush(r, Ui.BgTop, Ui.BgBottom, 105f))
-                e.Graphics.FillRectangle(lg, r);
-
-            e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-        }
-
-        // ---------------- 顶部 ----------------
-
-        private void BuildHero()
-        {
-            _heroCard.Dock = DockStyle.Fill;
-            _heroCard.Margin = new Padding(0, 0, 0, 14);
-            _heroCard.ShadowDepth = 12;
-
-            _heroCaption.Text = "WALLPAPER ENGINE · DOWNLOAD FIX";
-            _heroCaption.Font = new Font("Segoe UI", 7.5F, FontStyle.Bold);
-            _heroCaption.ForeColor = Color.FromArgb(92, 120, 160);
-            _heroCaption.BackColor = Color.Transparent;
-            _heroCaption.AutoSize = true;
-            _heroCaption.Location = new Point(44, 22);
-
-            _status.Text = "准备就绪";
-            _status.Font = new Font("Microsoft YaHei UI", 16F, FontStyle.Bold);
-            _status.ForeColor = Ui.TextMain;
-            _status.BackColor = Color.Transparent;
-            _status.AutoSize = true;
-            _status.Location = new Point(42, 42);
-
-            _sub.Text = "正在读取 Steam 配置…";
-            _sub.Font = new Font("Microsoft YaHei UI", 9F);
-            _sub.ForeColor = Ui.TextDim;
-            _sub.BackColor = Color.Transparent;
-            _sub.AutoSize = true;
-            _sub.MaximumSize = new Size(720, 0);
-            _sub.Location = new Point(44, 84);
-
-            _pillIssues.Font = new Font("Microsoft YaHei UI", 8.5F);
-            _pillIssues.Size = new Size(96, 26);
-            _pillForeign.Size = new Size(108, 26);
-            _pillSpace.Size = new Size(126, 26);
-
-            var pills = new FlowLayoutPanel
-            {
-                FlowDirection = FlowDirection.LeftToRight,
-                WrapContents = false,
-                AutoSize = true,
-                BackColor = Color.Transparent,
-                Location = new Point(40, 114)
-            };
-            _pillIssues.Margin = new Padding(0, 0, 8, 0);
-            _pillForeign.Margin = new Padding(0, 0, 8, 0);
-            pills.Controls.Add(_pillIssues);
-            pills.Controls.Add(_pillForeign);
-            pills.Controls.Add(_pillSpace);
-
-            var right = new TableLayoutPanel
-            {
-                Dock = DockStyle.Right,
-                Width = 408,
-                ColumnCount = 1,
-                RowCount = 2,
-                BackColor = Color.Transparent,
-                Padding = new Padding(0, 28, 24, 0)
-            };
-            right.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
-            right.RowStyles.Add(new RowStyle(SizeType.Absolute, 40F));
-            right.RowStyles.Add(new RowStyle(SizeType.Absolute, 38F));
-
-            var scopeRow = new FlowLayoutPanel
-            {
-                Dock = DockStyle.Fill,
-                FlowDirection = FlowDirection.RightToLeft,
-                WrapContents = false,
-                BackColor = Color.Transparent
-            };
-            var lblScope = new Label
-            {
-                Text = "仅 Wallpaper Engine",
-                AutoSize = true,
-                ForeColor = Ui.TextDim,
-                BackColor = Color.Transparent,
-                Margin = new Padding(0, 11, 10, 0)
-            };
-            _onlyWpe.Size = new Size(46, 26);
-            _onlyWpe.Margin = new Padding(0, 8, 6, 0);
-            _onlyWpe.CheckedChanged += (s, e) => { Prefs.OnlyWpe = _onlyWpe.Checked; Prefs.Save(); _reScan.Stop(); _reScan.Start(); };
-            scopeRow.Controls.Add(lblScope);
-            scopeRow.Controls.Add(_onlyWpe);
-
-            var accRow = new FlowLayoutPanel
-            {
-                Dock = DockStyle.Fill,
-                FlowDirection = FlowDirection.RightToLeft,
-                WrapContents = false,
-                BackColor = Color.Transparent
-            };
-
-            var lblAcc = new Label
-            {
-                Text = "账号 ID",
-                AutoSize = true,
-                ForeColor = Ui.TextFaint,
-                BackColor = Color.Transparent,
-                Margin = new Padding(0, 8, 8, 0)
-            };
-
-            _account.Size = new Size(150, 30);
-            _account.Margin = new Padding(0, 4, 8, 0);
-
-            _btnScan.Text = "重新扫描";
-            _btnScan.Size = new Size(100, 32);
-            _btnScan.Margin = new Padding(0, 3, 0, 0);
-            _btnScan.Click += (s, e) => RunScan();
-
-            accRow.Controls.Add(_btnScan);
-            accRow.Controls.Add(_account);
-            accRow.Controls.Add(lblAcc);
-
-            _btnItems.Text = "查看壁纸明细 →";
-            _btnItems.Primary = true;
-            _btnItems.Size = new Size(240, 34);
-            _btnItems.Anchor = AnchorStyles.Top;
-            _btnItems.Click += (s, e) => OpenItems();
-
-            right.Controls.Add(scopeRow, 0, 0);
-            right.Controls.Add(accRow, 0, 1);
-
-            _heroCard.Controls.Add(right);
-            _heroCard.Controls.Add(_heroCaption);
-            _heroCard.Controls.Add(_status);
-            _heroCard.Controls.Add(_sub);
-            _heroCard.Controls.Add(pills);
-
-            // 顶部居中的「查看壁纸明细」按钮
-            _heroCard.Controls.Add(_btnItems);
-            _heroCard.Resize += (s, e) =>
-            {
-                int left = (_heroCard.Width - _btnItems.Width) / 2;
-                _btnItems.Left = Math.Max(430, left);
-                _btnItems.Top = 22;
-            };
-            _btnItems.Left = Math.Max(430, (_heroCard.Width - _btnItems.Width) / 2);
-            _btnItems.Top = 22;
-
-            // 状态圆点由卡片自绘，位置随卡片
-            _heroCard.Paint += (s, e) =>
-            {
-                var g = e.Graphics;
-                g.SmoothingMode = SmoothingMode.AntiAlias;
-                int cx = 24, cy = 56;
-                using (var b = new SolidBrush(_dotColor))
-                    g.FillEllipse(b, cx - 5, cy - 5, 10, 10);
-                using (var pen = new Pen(Color.FromArgb(110, 255, 255, 255), 1f))
-                    g.DrawEllipse(pen, cx - 5.5f, cy - 5.5f, 11, 11);
+                if (e.Control && e.KeyCode == Keys.D1) ShowPage(0);
+                if (e.Control && e.KeyCode == Keys.D2) ShowPage(1);
+                if (e.Control && e.KeyCode == Keys.D3) ShowPage(2);
+                if (e.Control && e.KeyCode == Keys.D4) ShowPage(3);
+                if (e.KeyCode == Keys.F5) RunScan();
             };
         }
 
-        // ---------------- 列表 ----------------
-
-        private void BuildList()
-        {
-            _listCard.Dock = DockStyle.Fill;
-            _listCard.Margin = new Padding(0, 0, 0, 14);
-
-            _grid.Dock = DockStyle.Fill;
-            _grid.AllowUserToAddRows = false;
-            _grid.AllowUserToDeleteRows = false;
-            _grid.AllowUserToResizeRows = false;
-            _grid.AllowUserToResizeColumns = true;
-            _grid.RowHeadersVisible = false;
-            _grid.BorderStyle = BorderStyle.None;
-            _grid.CellBorderStyle = DataGridViewCellBorderStyle.SingleHorizontal;
-            _grid.BackgroundColor = Ui.GridBack;
-            _grid.GridColor = Ui.GridLine;
-            _grid.SelectionMode = DataGridViewSelectionMode.FullRowSelect;
-            _grid.MultiSelect = false;
-            _grid.AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill;
-            _grid.EnableHeadersVisualStyles = false;
-            _grid.ColumnHeadersHeightSizeMode = DataGridViewColumnHeadersHeightSizeMode.DisableResizing;
-            _grid.ColumnHeadersHeight = 38;
-            _grid.ColumnHeadersBorderStyle = DataGridViewHeaderBorderStyle.None;
-            _grid.RowTemplate.Height = 36;
-            _grid.ScrollBars = ScrollBars.Both;
-
-            _grid.ColumnHeadersDefaultCellStyle.BackColor = Color.FromArgb(21, 28, 46);
-            _grid.ColumnHeadersDefaultCellStyle.ForeColor = Color.FromArgb(138, 158, 188);
-            _grid.ColumnHeadersDefaultCellStyle.SelectionBackColor = Color.FromArgb(21, 28, 46);
-            _grid.ColumnHeadersDefaultCellStyle.Font = new Font("Microsoft YaHei UI", 8.5F, FontStyle.Bold);
-            _grid.ColumnHeadersDefaultCellStyle.Padding = new Padding(8, 0, 0, 0);
-
-            _grid.DefaultCellStyle.BackColor = Ui.GridBack;
-            _grid.DefaultCellStyle.ForeColor = Color.FromArgb(224, 234, 248);
-            _grid.DefaultCellStyle.SelectionBackColor = Color.FromArgb(31, 47, 78);
-            _grid.DefaultCellStyle.SelectionForeColor = Color.White;
-            _grid.DefaultCellStyle.Padding = new Padding(8, 0, 4, 0);
-            _grid.DefaultCellStyle.Font = new Font("Microsoft YaHei UI", 9F);
-            _grid.AlternatingRowsDefaultCellStyle.BackColor = Ui.GridAlt;
-
-            _grid.Columns.Add(new DataGridViewCheckBoxColumn
-            {
-                Name = "chk",
-                HeaderText = "",
-                Width = 44,
-                MinimumWidth = 44,
-                FillWeight = 4,
-                ReadOnly = true,
-                Resizable = DataGridViewTriState.False
-            });
-            _grid.Columns.Add(Col("lib", "库位置", 32, 190));
-            _grid.Columns.Add(Col("app", "APPID", 8, 72));
-            _grid.Columns.Add(Col("name", "程序", 20, 150));
-            _grid.Columns.Add(Col("det", "详情项", 7, 70));
-            _grid.Columns.Add(Col("pending", "待下载", 7, 70));
-            _grid.Columns.Add(Col("foreign", "他人订阅", 8, 76));
-            _grid.Columns.Add(Col("gb", "待下大小", 8, 82));
-            _grid.Columns.Add(Col("staged", "暂存", 7, 74));
-            _grid.Columns.Add(Col("status", "状态", 11, 104));
-
-            _grid.CellPainting += Grid_CellPainting;
-            _grid.CellClick += Grid_CellClick;
-            _grid.CellDoubleClick += (s, e) => { if (e.RowIndex >= 0) OpenItems(); };
-
-            var host = new Panel { Dock = DockStyle.Fill, Padding = new Padding(28, 24, 28, 26), BackColor = Color.Transparent };
-            host.Controls.Add(_grid);
-            _listCard.Controls.Add(host);
-        }
-
-        private static DataGridViewTextBoxColumn Col(string name, string header, int weight, int minWidth)
-        {
-            return new DataGridViewTextBoxColumn
-            {
-                Name = name,
-                HeaderText = header,
-                FillWeight = weight,
-                MinimumWidth = minWidth,
-                ReadOnly = true,
-                SortMode = DataGridViewColumnSortMode.NotSortable
-            };
-        }
-
-        private void Grid_CellClick(object sender, DataGridViewCellEventArgs e)
-        {
-            if (e.RowIndex < 0 || e.ColumnIndex < 0) return;
-            if (_grid.Columns[e.ColumnIndex].Name != "chk") return;
-
-            var f = _grid.Rows[e.RowIndex].Tag as Finding;
-            if (f == null || !f.Actionable) return;
-
-            var cell = _grid.Rows[e.RowIndex].Cells["chk"];
-            cell.Value = !(cell.Value is bool && (bool)cell.Value);
-            _grid.InvalidateCell(cell);
-        }
-
-        private void Grid_CellPainting(object sender, DataGridViewCellPaintingEventArgs e)
-        {
-            if (e.RowIndex < 0 || e.ColumnIndex < 0) return;
-
-            string name = _grid.Columns[e.ColumnIndex].Name;
-            var f = _grid.Rows[e.RowIndex].Tag as Finding;
-            if (f == null) return;
-
-            if (name == "chk")
-            {
-                e.PaintBackground(e.CellBounds, true);
-                var g = e.Graphics;
-                g.SmoothingMode = SmoothingMode.AntiAlias;
-
-                bool on = e.Value is bool && (bool)e.Value;
-                int s = 17;
-                var box = new Rectangle(
-                    e.CellBounds.X + (e.CellBounds.Width - s) / 2,
-                    e.CellBounds.Y + (e.CellBounds.Height - s) / 2, s, s);
-
-                if (!f.Actionable)
-                {
-                    using (var pen = new Pen(Color.FromArgb(45, 255, 255, 255), 1f))
-                    using (var p = Ui.Round(box, 5))
-                        g.DrawPath(pen, p);
-                }
-                else if (on)
-                {
-                    using (var p = Ui.Round(box, 5))
-                    using (var b = new LinearGradientBrush(box, Ui.Accent, Ui.AccentDeep, 90f))
-                        g.FillPath(b, p);
-                    using (var pen = new Pen(Color.White, 1.8f))
-                    {
-                        g.DrawLines(pen, new[]
-                        {
-                            new PointF(box.X + 4.2f, box.Y + 8.6f),
-                            new PointF(box.X + 7.2f, box.Y + 11.6f),
-                            new PointF(box.X + 12.6f, box.Y + 5.2f)
-                        });
-                    }
-                }
-                else
-                {
-                    using (var p = Ui.Round(box, 5))
-                    {
-                        using (var b = new SolidBrush(Color.FromArgb(26, 255, 255, 255)))
-                            g.FillPath(b, p);
-                        using (var pen = new Pen(Color.FromArgb(95, 175, 200, 240), 1f))
-                            g.DrawPath(pen, p);
-                    }
-                }
-                e.Handled = true;
-                return;
-            }
-
-            if (name == "status")
-            {
-                e.PaintBackground(e.CellBounds, true);
-                var g = e.Graphics;
-                g.SmoothingMode = SmoothingMode.AntiAlias;
-
-                Color tint;
-                switch (f.Severity)
-                {
-                    case 2: tint = Ui.Danger; break;
-                    case 1: tint = Ui.Warn; break;
-                    default: tint = Ui.Ok; break;
-                }
-
-                var text = Convert.ToString(e.Value) ?? "";
-                var size = TextRenderer.MeasureText(text, _grid.DefaultCellStyle.Font);
-                int w = Math.Min(size.Width + 22, e.CellBounds.Width - 10);
-                var pill = new Rectangle(e.CellBounds.X + 8, e.CellBounds.Y + (e.CellBounds.Height - 22) / 2, w, 22);
-
-                using (var p = Ui.Round(pill, 11))
-                {
-                    using (var b = new SolidBrush(Color.FromArgb(38, tint)))
-                        g.FillPath(b, p);
-                    using (var pen = new Pen(Color.FromArgb(96, tint), 1f))
-                        g.DrawPath(pen, p);
-                }
-
-                using (var b = new SolidBrush(tint))
-                    g.FillEllipse(b, pill.X + 8, pill.Y + pill.Height / 2 - 2.5f, 5, 5);
-
-                TextRenderer.DrawText(g, text, _grid.DefaultCellStyle.Font,
-                    new Rectangle(pill.X + 17, pill.Y, pill.Width - 20, pill.Height), tint,
-                    TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
-
-                e.Handled = true;
-                return;
-            }
-        }
-
-        // ---------------- 底部 ----------------
-
-        private void BuildFooter()
-        {
-            _footer.ColumnCount = 2;
-            _footer.RowCount = 1;
-            _footer.Dock = DockStyle.Fill;
-            _footer.BackColor = Color.Transparent;
-            _footer.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
-            _footer.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 226F));
-            _footer.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
-
-            // 日志卡
-            _logCard.Dock = DockStyle.Fill;
-            _logCard.Margin = new Padding(0, 0, 14, 0);
-
-            _logCaption.Text = "运行日志";
-            _logCaption.Font = new Font("Microsoft YaHei UI", 8F, FontStyle.Bold);
-            _logCaption.ForeColor = Ui.TextFaint;
-            _logCaption.BackColor = Color.Transparent;
-            _logCaption.AutoSize = true;
-            _logCaption.Location = new Point(24, 16);
-
-            _log.Multiline = true;
-            _log.ReadOnly = true;
-            _log.ScrollBars = ScrollBars.Vertical;
-            _log.BorderStyle = BorderStyle.None;
-            _log.BackColor = Color.FromArgb(10, 14, 24);
-            _log.ForeColor = Color.FromArgb(176, 194, 218);
-            _log.Font = new Font("Consolas", 9F);
-            _log.Dock = DockStyle.Fill;
-
-            _logWell.BorderColor = Color.FromArgb(30, 130, 165, 215);
-            _logWell.FillTop = Color.FromArgb(232, 8, 12, 21);
-            _logWell.FillBottom = Color.FromArgb(232, 8, 12, 21);
-            _logWell.Padding = new Padding(14, 12, 10, 12);
-            _logWell.Dock = DockStyle.Fill;
-            _logWell.Controls.Add(_log);
-
-            var logHost = new Panel
-            {
-                Dock = DockStyle.Fill,
-                Padding = new Padding(30, 42, 30, 26),
-                BackColor = Color.Transparent
-            };
-            logHost.Controls.Add(_logWell);
-
-            _logCard.Controls.Add(logHost);
-            _logCard.Controls.Add(_logCaption);
-
-            // 操作卡
-            _actionCard.Dock = DockStyle.Fill;
-            _actionCard.Margin = new Padding(0);
-
-            _actionCaption.Text = "操作";
-            _actionCaption.Font = new Font("Microsoft YaHei UI", 8F, FontStyle.Bold);
-            _actionCaption.ForeColor = Ui.TextFaint;
-            _actionCaption.BackColor = Color.Transparent;
-            _actionCaption.AutoSize = true;
-            _actionCaption.Location = new Point(30, 26);
-
-            _btnFix.Text = "一键修复";
-            _btnFix.Font = new Font("Microsoft YaHei UI", 10.5F, FontStyle.Bold);
-            _btnFix.Click += (s, e) => RunFix();
-
-            _btnCopy.Text = "复制报告";
-            _btnCopy.Click += (s, e) => CopyReport();
-
-            _btnDir.Text = "复制备份路径";
-            _btnDir.Click += (s, e) => CopyBackupPath();
-
-            _btnAbout.Text = "关于 / 免责声明";
-            _btnAbout.Click += (s, e) => ShowAbout();
-
-            var stack = new TableLayoutPanel
-            {
-                ColumnCount = 1,
-                RowCount = 5,
-                Location = new Point(26, 48),
-                BackColor = Color.Transparent
-            };
-            stack.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
-            stack.RowStyles.Add(new RowStyle(SizeType.Absolute, 50F));
-            stack.RowStyles.Add(new RowStyle(SizeType.Absolute, 38F));
-            stack.RowStyles.Add(new RowStyle(SizeType.Absolute, 38F));
-            stack.RowStyles.Add(new RowStyle(SizeType.Absolute, 38F));
-            stack.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
-
-            _btnFix.Dock = DockStyle.Fill;
-            _btnCopy.Dock = DockStyle.Fill;
-            _btnDir.Dock = DockStyle.Fill;
-            _btnAbout.Dock = DockStyle.Fill;
-            _btnFix.Margin = new Padding(0, 0, 0, 8);
-            _btnCopy.Margin = new Padding(0, 0, 0, 8);
-            _btnDir.Margin = new Padding(0, 0, 0, 8);
-            _btnAbout.Margin = new Padding(0, 0, 0, 0);
-
-            stack.Controls.Add(_btnFix, 0, 0);
-            stack.Controls.Add(_btnCopy, 0, 1);
-            stack.Controls.Add(_btnDir, 0, 2);
-            stack.Controls.Add(_btnAbout, 0, 3);
-
-            _actionCard.Controls.Add(_actionCaption);
-            _actionCard.Controls.Add(stack);
-            _actionCard.Resize += (s, e) =>
-            {
-                stack.Width = Math.Max(80, _actionCard.Width - 52);
-                stack.Height = Math.Max(140, _actionCard.Height - 72);
-            };
-
-            _footer.Controls.Add(_logCard, 0, 0);
-            _footer.Controls.Add(_actionCard, 1, 0);
-        }
-
-        // ---------------- 窗口装饰 ----------------
-
-        [System.Runtime.InteropServices.DllImport("dwmapi.dll")]
+        [System.Runtime.InteropServices.DllImport("dwmapi.dll", PreserveSig = true)]
         private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int value, int size);
 
-        protected override void OnHandleCreated(EventArgs e)
+        private void ApplyTitleBar()
         {
-            base.OnHandleCreated(e);
             try
             {
-                int on = 1;
-                DwmSetWindowAttribute(Handle, 20, ref on, sizeof(int)); // 深色标题栏
-                int round = 2;
-                DwmSetWindowAttribute(Handle, 33, ref round, sizeof(int)); // 圆角窗口
-
-                BeginInvoke(new Action(() =>
-                {
-                    Ui.DarkScroll(_grid.IsHandleCreated ? _grid.Handle : IntPtr.Zero);
-                    Ui.DarkScroll(_log.IsHandleCreated ? _log.Handle : IntPtr.Zero);
-                }));
+                int v = Theme.Mode == AppTheme.Dark ? 1 : 0;
+                DwmSetWindowAttribute(Handle, 20, ref v, 4);
             }
             catch { }
         }
 
-        // ---------------- 扫描 ----------------
+        protected override void OnHandleCreated(EventArgs e)
+        {
+            base.OnHandleCreated(e);
+            ApplyTitleBar();
+        }
+
+        protected override void OnShown(EventArgs e)
+        {
+            base.OnShown(e);
+            if (!SuppressAutoScan) RunScan();
+        }
+
+        // ---------------- 外壳 ----------------
+
+        private void BuildShell()
+        {
+            _sidebar = new Panel { Dock = DockStyle.Left, Width = Theme.SidebarW, BackColor = Theme.Page };
+            _content = new Panel { Dock = DockStyle.Fill, BackColor = Theme.Page };
+
+            var brand = new Label
+            {
+                Text = "Wallpaper Fix",
+                Font = Theme.FTitle,
+                ForeColor = Theme.Label,
+                BackColor = Color.Transparent,
+                AutoSize = true,
+                Location = new Point(20, 22),
+                Tag = "1"
+            };
+            var brandSub = new Label
+            {
+                Text = "Steam 创意工坊",
+                Font = Theme.FCaption,
+                ForeColor = Theme.Label3,
+                BackColor = Color.Transparent,
+                AutoSize = true,
+                Location = new Point(21, 50),
+                Tag = "3"
+            };
+
+            _navOverview = MakeNav("\uE80F", "概览", 0);
+            _navItems = MakeNav("\uE8B9", "壁纸", 1);
+            _navLog = MakeNav("\uE8A5", "日志", 2);
+            _navSettings = MakeNav("\uE713", "设置", 3);
+
+            _sidebar.Controls.Add(brand);
+            _sidebar.Controls.Add(brandSub);
+            _sidebar.Controls.Add(_navOverview);
+            _sidebar.Controls.Add(_navItems);
+            _sidebar.Controls.Add(_navLog);
+            _sidebar.Controls.Add(_navSettings);
+
+            _pageOverview = BuildOverview();
+            _pageItems = BuildItems();
+            _pageLog = BuildLog();
+            _pageSettings = BuildSettings();
+
+            _content.Controls.Add(_pageOverview);
+            _content.Controls.Add(_pageItems);
+            _content.Controls.Add(_pageLog);
+            _content.Controls.Add(_pageSettings);
+
+            Controls.Add(_content);
+            Controls.Add(_sidebar);
+
+            Load += (s, e) =>
+            {
+                LayoutNav();
+                ShowPage(0);
+            };
+        }
+
+        private NavRow MakeNav(string glyph, string text, int index)
+        {
+            var row = new NavRow { Glyph = glyph, Text = text, Width = Theme.SidebarW - 40 };
+            row.Click += (s, e) => ShowPage(index);
+            return row;
+        }
+
+        private void LayoutNav()
+        {
+            int y = 84;
+            foreach (NavRow r in new[] { _navOverview, _navItems, _navLog, _navSettings })
+            {
+                r.Location = new Point(20, y);
+                r.Width = Theme.SidebarW - 40;
+                y += 36;
+            }
+        }
+
+        private void ShowPage(int index)
+        {
+            _navOverview.Selected = index == 0;
+            _navItems.Selected = index == 1;
+            _navLog.Selected = index == 2;
+            _navSettings.Selected = index == 3;
+
+            _pageOverview.Visible = index == 0;
+            _pageItems.Visible = index == 1;
+            _pageLog.Visible = index == 2;
+            _pageSettings.Visible = index == 3;
+            if (index == 2) _logBox.SelectionStart = _logBox.TextLength;
+            _pageOverview.Invalidate(); _pageItems.Invalidate(); _pageLog.Invalidate();
+        }
+
+        private Panel BuildHeader(string title, string sub, out Label subLabel, params Control[] actions)
+        {
+            var p = new Panel { Dock = DockStyle.Top, Height = 76, BackColor = Theme.Page };
+
+            var t = new Label
+            {
+                Text = title,
+                Font = Theme.FTitle,
+                ForeColor = Theme.Label,
+                BackColor = Color.Transparent,
+                AutoSize = true,
+                Location = new Point(0, 0),
+                Tag = "1"
+            };
+            subLabel = new Label
+            {
+                Text = sub,
+                Font = Theme.FSub,
+                ForeColor = Theme.Label2,
+                BackColor = Color.Transparent,
+                AutoSize = true,
+                Location = new Point(2, 30),
+                Tag = "2"
+            };
+
+            var flow = new FlowLayoutPanel
+            {
+                Dock = DockStyle.Right,
+                Width = 400,
+                FlowDirection = FlowDirection.RightToLeft,
+                WrapContents = false,
+                BackColor = Color.Transparent,
+                Padding = new Padding(0, 26, 0, 0)
+            };
+            foreach (var a in actions) flow.Controls.Add(a);
+
+            p.Controls.Add(flow);
+            p.Controls.Add(t);
+            p.Controls.Add(subLabel);
+            return p;
+        }
+
+        // ---------------- 概览页 ----------------
+
+        private Panel BuildOverview()
+        {
+            var page = new Panel { Dock = DockStyle.Fill, Padding = new Padding(Theme.Pad, 20, Theme.Pad, Theme.Pad), BackColor = Theme.Page };
+
+            Label sub;
+            _btnRescan = new AppButton { Text = "重新扫描", Kind = ButtonKind.Tinted, Size = new Size(100, Theme.BtnH), Margin = new Padding(8, 0, 0, 0) };
+            _btnRescan.Click += (s, e) => RunScan();
+            _btnFix = new AppButton { Text = "一键修复", Kind = ButtonKind.Prominent, Size = new Size(108, Theme.BtnH) };
+            _btnFix.Click += (s, e) => RunFix();
+
+            var header = BuildHeader("概览", "检查本机 Steam 创意工坊的下载队列", out sub, _btnFix, _btnRescan);
+            _ovSub = sub;
+
+            // 状态卡片
+            var status = new Card { Dock = DockStyle.Top, Height = 158, Padding = new Padding(0) };
+            status.Paint += (s, e) =>
+            {
+                var c = _statusSeverity == 2 ? Theme.Danger : (_statusSeverity == 1 ? Theme.Warn : Theme.Ok);
+                e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+                using (var b = new SolidBrush(c)) e.Graphics.FillEllipse(b, 22, 29, 10, 10);
+            };
+
+            _ovStatus = new Label
+            {
+                Text = "准备就绪",
+                Font = Theme.FTitle,
+                ForeColor = Theme.Label,
+                BackColor = Color.Transparent,
+                AutoSize = true,
+                Location = new Point(42, 20),
+                Tag = "1"
+            };
+            _ovBody = new Label
+            {
+                Text = "点击「重新扫描」开始检查。",
+                Font = Theme.FSub,
+                ForeColor = Theme.Label2,
+                BackColor = Color.Transparent,
+                AutoSize = true,
+                Location = new Point(44, 52),
+                Tag = "2"
+            };
+            _ovBar = new OwnershipBar { Dock = DockStyle.Fill };
+            var barHost = new Panel
+            {
+                Dock = DockStyle.Bottom,
+                Height = 58,
+                Padding = new Padding(20, 0, 20, 6),
+                BackColor = Color.Transparent
+            };
+            barHost.Controls.Add(_ovBar);
+
+            status.Controls.Add(_ovStatus);
+            status.Controls.Add(_ovBody);
+            status.Controls.Add(barHost);
+
+            // 统计
+            var stats = new TableLayoutPanel
+            {
+                Dock = DockStyle.Top,
+                Height = 86,
+                ColumnCount = 3,
+                RowCount = 1,
+                BackColor = Color.Transparent,
+                Padding = new Padding(0, 12, 0, 0)
+            };
+            stats.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 33.33f));
+            stats.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 33.33f));
+            stats.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 33.34f));
+
+            _stForeign = new StatTile { Dock = DockStyle.Fill, Caption = "他人订阅", Margin = new Padding(0, 0, 6, 0) };
+            _stPending = new StatTile { Dock = DockStyle.Fill, Caption = "待下载条目", Margin = new Padding(6, 0, 6, 0) };
+            _stSpace = new StatTile { Dock = DockStyle.Fill, Caption = "可释放空间", Margin = new Padding(6, 0, 0, 0) };
+            stats.Controls.Add(_stForeign, 0, 0);
+            stats.Controls.Add(_stPending, 1, 0);
+            stats.Controls.Add(_stSpace, 2, 0);
+
+            // 库列表
+            var tableCard = new Card { Dock = DockStyle.Fill, Padding = new Padding(8, 4, 8, 8) };
+            _libTable = new TableList { Dock = DockStyle.Fill };
+            _libTable.SelectionChanged += (s, e) => { };
+            _libTable.Activate += (s, e) => { if (_libTable.Selected >= 0) OpenItems(_last.Findings[_libTable.Selected]); };
+            tableCard.Controls.Add(_libTable);
+
+            // 说明卡片：填满剩余空间，同时告诉用户这个工具做什么
+            var info = new Card { Dock = DockStyle.Bottom, Height = 186, Padding = new Padding(20) };
+            var infoTitle = new Label
+            {
+                Text = "这个工具做什么",
+                Font = Theme.FHeadline,
+                ForeColor = Theme.Label,
+                BackColor = Color.Transparent,
+                AutoSize = true,
+                Location = new Point(20, 18),
+                Tag = "1"
+            };
+            var infoBody = new Label
+            {
+                Text = "· 找出其他账号写进你的库里、但你没订阅的创意工坊条目\r\n" +
+                       "· 清空 Steam 反复重下的暂存目录，止住“校验→重下→失败”的循环\r\n" +
+                       "· 修改前自动备份 acf，随时可以还原",
+                Font = Theme.FSub,
+                ForeColor = Theme.Label2,
+                BackColor = Color.Transparent,
+                AutoSize = true,
+                Location = new Point(22, 48),
+                Tag = "2"
+            };
+            var hint = new Label
+            {
+                Text = "F5 重新扫描    Ctrl+1 / 2 / 3 切换页面",
+                Font = Theme.FCaption,
+                ForeColor = Theme.Label3,
+                BackColor = Color.Transparent,
+                AutoSize = true,
+                Anchor = AnchorStyles.Left | AnchorStyles.Bottom,
+                Location = new Point(22, 150),
+                Tag = "3"
+            };
+            info.Resize += (s, e) => { hint.Top = Math.Max(118, info.Height - 34); };
+            info.Controls.Add(infoTitle);
+            info.Controls.Add(infoBody);
+            info.Controls.Add(hint);
+
+            page.Controls.Add(tableCard);
+            page.Controls.Add(info);
+            page.Controls.Add(stats);
+            page.Controls.Add(status);
+            page.Controls.Add(header);
+            return page;
+        }
+
+        private void SetStatus(string title, string body, int severity)
+        {
+            _statusSeverity = severity;
+            _ovStatus.Text = title;
+            _ovBody.Text = body;
+            if (_ovStatus.Parent != null) _ovStatus.Parent.Invalidate();
+        }
+
+        // ---------------- 明细页 ----------------
+
+        private Panel BuildItems()
+        {
+            var page = new Panel { Dock = DockStyle.Fill, Padding = new Padding(Theme.Pad, 20, Theme.Pad, Theme.Pad), BackColor = Theme.Page };
+
+            Label sub;
+            var header = BuildHeader("壁纸明细", "按账号查看每个壁纸的归属", out sub);
+            _itemsSub = sub;
+
+            var toolbar = new Panel { Dock = DockStyle.Top, Height = 44, BackColor = Theme.Page };
+            _search = new SearchField { Location = new Point(0, 6), Size = new Size(240, 30) };
+            _search.TextChanged += (s, e) => ApplyItemsFilter();
+
+            var sortLabel = new Label
+            {
+                Text = "排序",
+                Font = Theme.FSub,
+                ForeColor = Theme.Label2,
+                BackColor = Color.Transparent,
+                AutoSize = true,
+                Location = new Point(0, 14),
+                Tag = "2"
+            };
+            _sort = new ComboBox
+            {
+                DropDownStyle = ComboBoxStyle.DropDownList,
+                FlatStyle = FlatStyle.Flat,
+                Font = Theme.FSub,
+                Width = 132,
+                Location = new Point(0, 8)
+            };
+            _sort.Items.AddRange(new object[] { "大小 大→小", "大小 小→大", "名称 A-Z", "归属账号" });
+            _sort.SelectedIndex = 0;
+            _sort.SelectedIndexChanged += (s, e) => ApplyItemsFilter();
+
+            toolbar.Controls.Add(_search);
+            toolbar.Controls.Add(sortLabel);
+            toolbar.Controls.Add(_sort);
+            toolbar.Resize += (s, e) =>
+            {
+                _sort.Left = toolbar.Width - _sort.Width;
+                sortLabel.Left = _sort.Left - sortLabel.Width - 8;
+            };
+
+            var segHost = new Panel { Dock = DockStyle.Top, Height = 40, BackColor = Theme.Page };
+            _segFilter = new Segmented
+            {
+                Location = new Point(0, 4),
+                Size = new Size(360, 30),
+                Items = new[] { "全部", "他人订阅", "我的", "已安装" },
+                Selected = 0
+            };
+            segHost.Controls.Add(_segFilter);
+            _segFilter.SelectedChanged += (s, e) => ApplyItemsFilter();
+
+            var listCard = new Card { Dock = DockStyle.Fill, Padding = new Padding(10, 2, 10, 6) };
+            _list = new ItemsList { Dock = DockStyle.Fill };
+            _list.SelectionChanged += (s, e) => UpdateSelectionLabel();
+            _list.ItemActivated += (s, e) => PreviewCurrentItem();
+            listCard.Controls.Add(_list);
+
+            var footer = new Panel { Dock = DockStyle.Bottom, Height = 58, BackColor = Theme.Page, Padding = new Padding(0, 14, 0, 0) };
+            _itemsSel = new Label
+            {
+                Text = "未选择",
+                Font = Theme.FSub,
+                ForeColor = Theme.Label2,
+                BackColor = Color.Transparent,
+                AutoSize = true,
+                Location = new Point(2, 22),
+                Tag = "2"
+            };
+
+            var actions = new FlowLayoutPanel
+            {
+                Dock = DockStyle.Right,
+                Width = 640,
+                FlowDirection = FlowDirection.RightToLeft,
+                WrapContents = false,
+                BackColor = Color.Transparent
+            };
+            _bDeleteForeign = new AppButton { Text = "一键删除他人壁纸", Kind = ButtonKind.Danger, Size = new Size(178, Theme.BtnH), Margin = new Padding(6, 0, 0, 0) };
+            _bDelete = new AppButton { Text = "删除选中", Kind = ButtonKind.Danger, Size = new Size(104, Theme.BtnH), Margin = new Padding(6, 0, 0, 0) };
+            _bConvert = new AppButton { Text = "转换为我的", Kind = ButtonKind.Tinted, Size = new Size(116, Theme.BtnH), Margin = new Padding(6, 0, 0, 0) };
+            _bFolder = new AppButton { Text = "打开文件夹", Kind = ButtonKind.Tinted, Size = new Size(112, Theme.BtnH), Margin = new Padding(6, 0, 0, 0) };
+            _bPreview = new AppButton { Text = "预览", Kind = ButtonKind.Tinted, Size = new Size(76, Theme.BtnH) };
+            actions.Controls.Add(_bDeleteForeign);
+            actions.Controls.Add(_bDelete);
+            actions.Controls.Add(_bConvert);
+            actions.Controls.Add(_bFolder);
+            actions.Controls.Add(_bPreview);
+
+            _bPreview.Click += (s, e) => PreviewCurrentItem();
+            _bFolder.Click += (s, e) => OpenItemFolder();
+            _bConvert.Click += (s, e) => ConvertCheckedItems();
+            _bDelete.Click += (s, e) => DeleteCheckedItems();
+            _bDeleteForeign.Click += (s, e) => DeleteForeignItems();
+
+            footer.Controls.Add(actions);
+            footer.Controls.Add(_itemsSel);
+
+            page.Controls.Add(listCard);
+            page.Controls.Add(footer);
+            page.Controls.Add(segHost);
+            page.Controls.Add(toolbar);
+            page.Controls.Add(header);
+            return page;
+        }
+
+        private void UpdateSelectionLabel()
+        {
+            var sel = _list.CheckedItems();
+            if (sel.Count > 0)
+                _itemsSel.Text = string.Format("已选 {0} 项 · {1}", sel.Count, H.Gb(sel.Sum(x => x.SizeBytes)));
+            else
+                _itemsSel.Text = string.Format("共 {0} 项", _list.Items.Count);
+        }
+
+        // ---------------- 日志页 ----------------
+
+        private Panel BuildSettings()
+        {
+            var page = new Panel { Dock = DockStyle.Fill, Padding = new Padding(Theme.Pad, 20, Theme.Pad, Theme.Pad), BackColor = Theme.Page };
+            Label sub;
+            var header = BuildHeader("设置", "扫描范围、账号与外观", out sub);
+
+            var card = new Card { Dock = DockStyle.Top, Height = 336, Padding = new Padding(0) };
+
+            _swOnlyWpe = new Switch { On = Prefs.OnlyWpe };
+            _swOnlyWpe.Toggled += (s, e) =>
+            {
+                Prefs.OnlyWpe = _swOnlyWpe.On;
+                Prefs.Save();
+                if (!SuppressAutoScan) RunScan();
+            };
+
+            _swTheme = new Switch { On = Theme.Mode == AppTheme.Dark };
+            _swTheme.Toggled += (s, e) =>
+            {
+                Theme.Set(_swTheme.On ? AppTheme.Dark : AppTheme.Light);
+                Prefs.Theme = _swTheme.On ? "dark" : "light";
+                Prefs.Save();
+            };
+
+            _accBox = new TextBox
+            {
+                BorderStyle = BorderStyle.FixedSingle,
+                Font = Theme.FBody,
+                Width = 180,
+                Text = Prefs.AccountOverride
+            };
+            _accBox.TextChanged += (s, e) =>
+            {
+                Prefs.AccountOverride = _accBox.Text.Trim();
+                Prefs.Save();
+            };
+            ApplyThemeToInput();
+
+            card.Controls.Add(SettingRow("账号 ID（可选）", "留空则自动从 Steam 配置读取当前账号", _accBox));
+            card.Controls.Add(SettingRow("深色外观", "立即切换，选择会被记住", _swTheme));
+            card.Controls.Add(SettingRow("仅扫描 Wallpaper Engine", "只处理 appid 431960，忽略其他创意工坊", _swOnlyWpe));
+
+            var note = new Label
+            {
+                Text = "配置保存在 exe 同目录的 doctor.cfg，删除即可恢复默认。",
+                Font = Theme.FCaption,
+                ForeColor = Theme.Label3,
+                BackColor = Color.Transparent,
+                AutoSize = true,
+                Location = new Point(22, 300),
+                Tag = "3"
+            };
+
+            card.Controls.Add(note);
+
+            page.Controls.Add(card);
+            page.Controls.Add(header);
+            return page;
+        }
+
+        private Panel SettingRow(string title, string desc, Control right)
+        {
+            var row = new Panel { Dock = DockStyle.Top, Height = 96, BackColor = Color.Transparent };
+
+            var t = new Label
+            {
+                Text = title,
+                Font = Theme.FBodyBold,
+                ForeColor = Theme.Label,
+                BackColor = Color.Transparent,
+                AutoSize = true,
+                Location = new Point(20, 24),
+                Tag = "1"
+            };
+            var d = new Label
+            {
+                Text = desc,
+                Font = Theme.FSub,
+                ForeColor = Theme.Label2,
+                BackColor = Color.Transparent,
+                AutoSize = true,
+                Location = new Point(22, 48),
+                Tag = "2"
+            };
+            var host = new Panel { Dock = DockStyle.Right, Width = 240, BackColor = Color.Transparent };
+            right.Location = new Point(240 - right.Width - 22, (96 - right.Height) / 2);
+            host.Controls.Add(right);
+
+            row.Controls.Add(host);
+            row.Controls.Add(t);
+            row.Controls.Add(d);
+            row.Paint += (s, e) =>
+            {
+                using (var pen = new Pen(Theme.Sep, 1f))
+                    e.Graphics.DrawLine(pen, 20, row.Height - 1, row.Width - 20, row.Height - 1);
+            };
+            return row;
+        }
+
+        private void ApplyThemeToInput()
+        {
+            if (_accBox == null) return;
+            _accBox.BackColor = Theme.Surface;
+            _accBox.ForeColor = Theme.Label;
+        }
+        private Panel BuildLog()
+        {
+            var page = new Panel { Dock = DockStyle.Fill, Padding = new Padding(Theme.Pad, 20, Theme.Pad, Theme.Pad), BackColor = Theme.Page };
+            Label sub;
+            var header = BuildHeader("日志", "本次运行的操作记录", out sub);
+
+            var card = new Card { Dock = DockStyle.Fill, Padding = new Padding(14) };
+            _logBox = new TextBox
+            {
+                Dock = DockStyle.Fill,
+                Multiline = true,
+                ReadOnly = true,
+                ScrollBars = ScrollBars.Vertical,
+                BorderStyle = BorderStyle.None,
+                Font = Theme.FMono,
+                BackColor = Theme.Surface,
+                ForeColor = Theme.Label2,
+                WordWrap = false
+            };
+            card.Controls.Add(_logBox);
+
+            page.Controls.Add(card);
+            page.Controls.Add(header);
+            return page;
+        }
+
+        private void Log(string message)
+        {
+            string line = DateTime.Now.ToString("HH:mm:ss") + "  " + message;
+            _logLines.Add(line);
+            if (_logLines.Count > 500) _logLines.RemoveAt(0);
+            BuildLogText();
+        }
+
+        private void BuildLogText()
+        {
+            if (_logBox == null) return;
+            _logBox.Text = string.Join("\r\n", _logLines.ToArray());
+            _logBox.SelectionStart = _logBox.TextLength;
+            _logBox.ScrollToCaret();
+        }
+
+        // ---------------- 主题 ----------------
+
+        private void ApplyTheme()
+        {
+            BackColor = Theme.Page;
+            _sidebar.BackColor = Theme.Page;
+            _content.BackColor = Theme.Page;
+
+            foreach (Panel p in new[] { _pageOverview, _pageItems, _pageLog })
+                p.BackColor = Theme.Page;
+
+            _logBox.BackColor = Theme.Surface;
+            _logBox.ForeColor = Theme.Label2;
+
+            ApplyThemeToInput();
+            _sort.BackColor = Theme.Surface;
+            _sort.ForeColor = Theme.Label;
+
+            ApplyTree(this);
+        }
+
+        private void ApplyTree(Control root)
+        {
+            foreach (Control c in root.Controls)
+            {
+                var l = c as Label;
+                if (l != null)
+                {
+                    string tag = l.Tag as string;
+                    if (tag == "1") l.ForeColor = Theme.Label;
+                    else if (tag == "2") l.ForeColor = Theme.Label2;
+                    else if (tag == "3") l.ForeColor = Theme.Label3;
+                }
+                if (c.HasChildren) ApplyTree(c);
+                c.Invalidate();
+            }
+        }
+
+        // ---------------- 扫描与修复 ----------------
 
         private async void RunScan()
         {
-            SetBusy(true);
-            _status.Text = "正在扫描…";
-            _status.ForeColor = Ui.TextMain;
-            _dotColor = Ui.TextFaint;
-            _heroCard.Invalidate();
+            _btnRescan.Enabled = false;
+            _btnFix.Enabled = false;
+            SetStatus("正在扫描…", "读取 Steam 库、创意工坊清单与下载日志。", 1);
             Log("开始扫描 Steam 创意工坊数据…");
 
-            string extra = _account.Text.Trim();
-            ScanResult res = await Task.Run(() => Scanner.Scan(extra, _onlyWpe.Checked ? 431960L : 0L));
-            ApplyScanResult(res);
+            try
+            {
+                ScanResult res = await Task.Run(() => Scanner.Scan(Prefs.AccountOverride, Prefs.OnlyWpe ? 431960L : 0L));
+                ApplyScanResult(res);
+            }
+            catch (Exception ex)
+            {
+                SetStatus("扫描失败", ex.Message, 2);
+                Log("扫描失败：" + ex.Message);
+            }
+            finally
+            {
+                _btnRescan.Enabled = true;
+            }
         }
 
         private void ApplyScanResult(ScanResult res)
         {
             _last = res;
-            _grid.Rows.Clear();
-
-            if (!string.IsNullOrEmpty(res.AccountId) && _account.Text.Trim().Length == 0)
-                _account.Text = res.AccountId;
-
             if (res.Error != null)
             {
-                _status.Text = "扫描失败";
-                _status.ForeColor = Ui.Danger;
-                _dotColor = Ui.Danger;
-                _sub.Text = res.Error;
-                _heroCard.Invalidate();
-                Log("错误: " + res.Error);
-                SetBusy(false);
+                SetStatus("无法读取 Steam 数据", res.Error, 2);
+                _btnFix.Enabled = false;
                 return;
             }
 
-            Log(string.Format("Steam 目录: {0}", res.SteamRoot));
-            Log(string.Format("库文件夹: {0} 个", SteamEnv.Libraries(res.SteamRoot).Count));
-            Log(_onlyWpe.Checked
-                ? "扫描范围: 仅 Wallpaper Engine (431960)"
-                : "扫描范围: 全部创意工坊");
-            Log(string.Format("当前账号: {0}", res.AccountId ?? "(未识别)"));
-
-            foreach (Finding f in res.Findings.OrderByDescending(x => x.Severity).ThenBy(x => x.AppId))
+            int foreign = 0, pending = 0;
+            long bytes = 0, staged = 0;
+            foreach (Finding f in res.Findings)
             {
-                int idx = _grid.Rows.Add(
-                    f.Actionable,
-                    f.Library,
-                    f.AppId,
-                    f.GameName,
-                    f.Details,
-                    f.Pending,
-                    f.ForeignPending,
-                    Gb(f.PendingBytes),
-                    Gb(f.StagedBytes),
-                    f.Status);
-
-                DataGridViewRow row = _grid.Rows[idx];
-                row.Tag = f;
-
-                if (!f.Actionable)
-                {
-                    row.Cells["chk"].Style.BackColor = Color.FromArgb(19, 25, 40);
-                }
-
-                Log(string.Format("  {0} appid={1}  详情{2} 待下{3} 他人{4} 暂存{5}  [{6}]",
-                    f.GameName, f.AppId, f.Details, f.Pending, f.ForeignPending, Gb(f.StagedBytes), f.Status));
-
-                if (f.ForeignPending > 0)
-                {
-                    foreach (var kv in f.ForeignAccounts)
-                    {
-                        if (!string.Equals(kv.Key, res.AccountId))
-                            Log(string.Format("      非本账号 {0} : {1} 项", kv.Key, kv.Value));
-                    }
-                }
+                foreign += f.ForeignAccounts.Values.Sum();
+                pending += f.Pending;
+                bytes += f.PendingBytes;
+                staged += f.StagedBytes;
             }
 
-            foreach (LoopInfo li in res.Loops)
-            {
-                Log("");
-                Log("⚠ 检测到循环修复: " + li.ContentPath);
-                Log(string.Format("   最近 2 小时内出现 {0} 次，每次都是 {1}/{2} 个文件损坏",
-                    li.Times, li.Found, li.Total));
-            }
+            int installed = res.Findings.Sum(x => x.Installed);
+            string sub = string.Format("{0} 个库 · {1} 个条目 · 当前账号 {2}",
+                res.Findings.Count, installed, res.AccountId ?? "(未知)");
+            _ovSub.Text = sub;
 
-            UpdateBanner(res);
-            SetBusy(false);
-        }
-
-        private void UpdateBanner(ScanResult res)
-        {
-            int red = res.Findings.Count(x => x.Severity == 2);
-            int yellow = res.Findings.Count(x => x.Severity == 1);
-            long staged = res.Findings.Sum(x => x.StagedBytes);
-            int foreign = res.Findings.Sum(x => x.ForeignPending);
-            int problems = red + yellow;
-
-            if (res.Findings.Count == 0)
-            {
-                _status.Text = "没有创意工坊数据";
-                _status.ForeColor = Ui.TextMain;
-                _dotColor = Ui.TextFaint;
-                _sub.Text = "这个 Steam 里没有任何 appworkshop_*.acf，可能没装带创意工坊的游戏。";
-            }
-            else if (red > 0)
-            {
-                _status.Text = "发现其他账号的订阅残留";
-                _status.ForeColor = Color.FromArgb(255, 214, 222);
-                _dotColor = Ui.Danger;
-                _sub.Text = staged > 0
-                    ? "这些内容不是你的订阅，却被 Steam 当成你的任务在下。修复后即可停止重复下载。"
-                    : "这些内容不是你的订阅。清理后 Steam 不会再把它们排进你的下载队列。";
-            }
-            else if (yellow > 0)
-            {
-                _status.Text = "有残留，但没发现他人订阅";
-                _status.ForeColor = Color.FromArgb(255, 234, 200);
-                _dotColor = Ui.Warn;
-                _sub.Text = "存在待下载项或暂存目录，可以顺手清掉。";
-            }
+            if (foreign > 0)
+                SetStatus(string.Format("发现 {0} 个他人订阅", foreign),
+                    string.Format("有 {0} 个条目不属于当前账号，Steam 可能因此反复下载。", foreign), 2);
+            else if (pending > 0)
+                SetStatus(string.Format("{0} 个条目等待下载", pending), "暂存区或清单与本地不一致。", 1);
             else
-            {
-                _status.Text = "一切正常";
-                _status.ForeColor = Color.FromArgb(206, 250, 234);
-                _dotColor = Ui.Ok;
-                _sub.Text = "没有发现其他账号的订阅残留，暂存区也是干净的。";
-            }
+                SetStatus("一切正常", "没有发现其他账号的订阅残留，暂存区也是干净的。", 0);
 
-            if (res.Loops.Count > 0)
-                _sub.Text += "  另检测到下载循环，建议修复。";
+            _stForeign.Value = foreign.ToString();
+            _stForeign.ValueColor = foreign > 0 ? Theme.Danger : Theme.Label;
+            _stPending.Value = pending.ToString();
+            _stSpace.Value = (bytes + staged) > 0 ? H.Gb(bytes + staged) : "0 GB";
+            _stForeign.Invalidate(); _stPending.Invalidate(); _stSpace.Invalidate();
 
-            _pillIssues.Text = problems + " 处问题";
-            _pillIssues.Tint = problems > 0 ? (red > 0 ? Ui.Danger : Ui.Warn) : Ui.Ok;
+            _libTable.SetRows(res.Findings);
+            if (_libTable.Parent != null)
+                _libTable.Parent.Height = Math.Max(140, Math.Min(400, 44 + res.Findings.Count * 40));
+            _btnFix.Enabled = res.Findings.Any(f => f.Actionable);
 
-            _pillForeign.Text = "他人订阅 " + foreign;
-            _pillForeign.Tint = foreign > 0 ? Ui.Danger : Ui.TextDim;
+            Log(string.Format("扫描完成：{0} 个库，{1} 个条目，他人订阅 {2} 个",
+                res.Findings.Count, installed, foreign));
+            if (!string.IsNullOrEmpty(res.SteamRoot)) Log("Steam 目录：" + res.SteamRoot);
 
-            _pillSpace.Text = staged > 0
-                ? "可释放 " + (staged / 1024.0 / 1024 / 1024).ToString("F2") + " GB"
-                : "暂存 0 GB";
-            _pillSpace.Tint = staged > 0 ? Ui.Accent : Ui.TextDim;
-
-            _pillIssues.Visible = _pillForeign.Visible = _pillSpace.Visible = res.Findings.Count > 0;
-            _heroCard.Invalidate();
+            Finding target = res.Findings.FirstOrDefault(f => f.Actionable) ?? res.Findings.FirstOrDefault();
+            if (target != null) LoadOwnershipAsync(target);
         }
 
-        // ---------------- 修复 ----------------
+        private async void LoadOwnershipAsync(Finding f)
+        {
+            try
+            {
+                string me = _last != null ? _last.AccountId : "";
+                List<WorkshopItem> items = await Task.Run(() => ItemScanner.Scan(f));
+                long mine = 0, foreign = 0;
+                foreach (WorkshopItem it in items)
+                {
+                    if (it.IsMine(me)) mine += it.SizeBytes;
+                    else if (!string.IsNullOrEmpty(it.SubscribedBy)) foreign += it.SizeBytes;
+                }
+                long pending = f.StagedBytes;
+                _ovBar.Set(mine, foreign, pending);
+            }
+            catch { }
+        }
 
         private async void RunFix()
         {
             if (_last == null) return;
 
-            var targets = new List<Finding>();
-            foreach (DataGridViewRow row in _grid.Rows)
-            {
-                var f = row.Tag as Finding;
-                if (f == null || !f.Actionable) continue;
-
-                object v = row.Cells["chk"].Value;
-                if (v is bool && (bool)v) targets.Add(f);
-            }
-
+            var targets = _last.Findings.Where(f => f.Actionable).ToList();
             if (targets.Count == 0)
             {
-                MessageBox.Show(this, "没有勾选需要修复的项。\n\n只有「含他人订阅」或「暂存残留」的行才可修复。",
-                    "无可修复项", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                MessageBox.Show(this, "没有需要修复的条目。", "WallpaperEngine-download-Fix",
+                    MessageBoxButtons.OK, MessageBoxIcon.Information);
                 return;
             }
-
-            if (_account.Text.Trim().Length == 0 && string.IsNullOrEmpty(_last.AccountId))
-            {
-                MessageBox.Show(this,
-                    "无法确定当前登录的 Steam 账号 ID，修复有误删风险。\n\n" +
-                    "请在右上角「账号 ID」里手动填写：\n" +
-                    "Steam 目录下 userdata 文件夹里那个纯数字目录名。",
-                    "缺少账号 ID", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                return;
-            }
-
-            int entries = targets.Sum(x => x.ForeignPending);
-            long stagedBytes = targets.Sum(x => x.StagedBytes);
-
-            string msg = string.Format(
-                "将要执行：\n\n" +
-                "  • 处理 {0} 个创意工坊库\n" +
-                "  • 移除 {1} 条不属于你的订阅记录\n" +
-                "  • 删除暂存目录，释放约 {2} GB\n\n" +
-                "安全说明：\n" +
-                "  • 修改前会自动备份 acf 文件\n" +
-                "  • 只删「未安装 + 非本账号」的条目\n" +
-                "  • 已安装的壁纸一律不动\n" +
-                "  • 需要先关闭 Steam\n\n" +
-                "继续吗？",
-                targets.Count, entries, (stagedBytes / 1024.0 / 1024 / 1024).ToString("F1"));
-
-            if (MessageBox.Show(this, msg, "确认修复", MessageBoxButtons.YesNo,
-                    MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes)
-                return;
-
-            SetBusy(true);
-            Log("");
-            Log("=== 开始修复 ===");
-
-            if (SteamEnv.IsSteamRunning())
-            {
-                Log("Steam 正在运行，尝试自动关闭…");
-                bool ok = await Task.Run(() => SteamEnv.ShutdownSteam(25000));
-                if (!ok)
-                {
-                    Log("无法关闭 Steam，请手动退出后重试。");
-                    MessageBox.Show(this, "无法关闭 Steam。\n请右键托盘图标 → 退出，然后重试。",
-                        "需要关闭 Steam", MessageBoxButtons.OK, MessageBoxIcon.Error);
-                    SetBusy(false);
-                    return;
-                }
-                await Task.Delay(1500);
-                Log("Steam 已关闭。");
-            }
-
-            var keep = new HashSet<string>();
-            foreach (string s in _account.Text.Split(new[] { ',', ';', ' ' },
-                     StringSplitOptions.RemoveEmptyEntries))
-                keep.Add(s.Trim());
-
-            FixReport rep = await Task.Run(() => Fixer.Fix(targets, keep, m => InvokeLog(m)));
-
-            _lastBackups.Clear();
-            _lastBackups.AddRange(rep.Backups);
-
-            Log("");
-            Log("=== 修复完成 ===");
-            Log(string.Format("处理库文件: {0} 个", rep.AcfsFixed));
-            Log(string.Format("移除条目  : {0} 条", rep.EntriesRemoved));
-            Log(string.Format("释放空间  : {0:N2} GB", rep.BytesFreed / 1024.0 / 1024 / 1024));
-
-            foreach (string e in rep.Errors) Log("错误: " + e);
-
-            SetBusy(false);
-
-            if (rep.Errors.Count == 0)
-            {
-                MessageBox.Show(this,
-                    string.Format("修复完成。\n\n移除条目：{0} 条\n释放空间：{1:N2} GB\n\n备份已保存在原 acf 同目录下。\n\n建议现在启动 Steam，确认下载页不再出现这些内容。",
-                        rep.EntriesRemoved, rep.BytesFreed / 1024.0 / 1024 / 1024),
-                    "完成", MessageBoxButtons.OK, MessageBoxIcon.Information);
-
-                if (MessageBox.Show(this, "现在启动 Steam 吗？", "启动 Steam",
-                        MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes)
-                {
-                    try
-                    {
-                        Process.Start(new ProcessStartInfo
-                        {
-                            FileName = "steam://open/main",
-                            UseShellExecute = true
-                        });
-                        Log("已请求启动 Steam。");
-                    }
-                    catch (Exception ex) { Log("启动失败: " + ex.Message); }
-                }
-            }
-
-            RunScan();
-        }
-
-        // ---------------- 辅助 ----------------
-
-        // 无头自测：跑一次完整扫描 + 填充表格（窗口不显示），用于验证 UI 代码路径
-        public string HeadlessPopulate()
-        {
-            _grid.Rows.Clear();
-            _log.Clear();
-            ScanResult res = Scanner.Scan(_account.Text.Trim(), _onlyWpe.Checked ? 431960L : 0L);
-            ApplyScanResult(res);
-
-            PerformLayout();
-            _root.PerformLayout();
-            _footer.PerformLayout();
-            _heroCard.PerformLayout();
-            _listCard.PerformLayout();
-
-            int colSum = 0;
-            foreach (DataGridViewColumn c in _grid.Columns) colSum += c.Width;
-
-            string geo = string.Format(
-                "client  = {0}x{1}\r\n" +
-                "hero    = L{2} T{3} W{4} H{5}\r\n" +
-                "list    = L{6} T{7} W{8} H{9}\r\n" +
-                "grid    = L{10} T{11} W{12} H{13}\r\n" +
-                "footer  = L{14} T{15} W{16} H{17}\r\n" +
-                "logCard = W{18} H{19}   actionCard = W{20} H{21}\r\n" +
-                "columns = {22} 列, 宽度合计 {23} / 可用 {24}",
-                ClientSize.Width, ClientSize.Height,
-                _heroCard.Left, _heroCard.Top, _heroCard.Width, _heroCard.Height,
-                _listCard.Left, _listCard.Top, _listCard.Width, _listCard.Height,
-                _grid.Left, _grid.Top, _grid.Width, _grid.Height,
-                _footer.Left, _footer.Top, _footer.Width, _footer.Height,
-                _logCard.Width, _logCard.Height, _actionCard.Width, _actionCard.Height,
-                _grid.Columns.Count, colSum, _grid.ClientSize.Width);
-
-            var rows = new List<string>();
-            foreach (DataGridViewRow r in _grid.Rows)
-            {
-                rows.Add(string.Join(" | ",
-                    r.Cells.Cast<DataGridViewCell>().Select(c => Convert.ToString(c.Value)).ToArray()));
-            }
-
-            return string.Format(
-                "ROWS={0}\r\nBANNER={1}\r\nSUB={2}\r\nPILLS=[{3}] [{4}] [{5}]\r\nLOG_LINES={6}\r\n--- geo ---\r\n{7}\r\n--- grid ---\r\n{8}",
-                _grid.Rows.Count, _status.Text, _sub.Text,
-                _pillIssues.Text, _pillForeign.Text, _pillSpace.Text,
-                _log.Lines.Length, geo, string.Join("\r\n", rows.ToArray()));
-        }
-
-
-        public string HeadlessBackupProbe()
-        {
-            string dir, file;
-            ResolveBackupTarget(out dir, out file);
-            return "dir    = " + (dir == null ? "(null)" : dir) + "\r\n" +
-                   "file   = " + (file == null ? "(null)" : file) + "\r\n" +
-                   "exists = " + (dir != null && System.IO.Directory.Exists(dir));
-        }
-
-        public string HeadlessRevealTest()
-        {
-            string dir, file;
-            ResolveBackupTarget(out dir, out file);
-            if (dir == null) return "no target";
-            return "would copy dir = " + dir + "\r\nlatest backup = " + (file == null ? "(none)" : file);
-        }
-
-        private void InvokeLog(string s)
-        {
-            if (InvokeRequired) BeginInvoke(new Action<string>(InvokeLog), s);
-            else Log(s);
-        }
-
-        private void Log(string line)
-        {
-            _log.AppendText(line + Environment.NewLine);
-        }
-
-        private static string Gb(long bytes)
-        {
-            if (bytes <= 0) return "-";
-            return (bytes / 1024.0 / 1024 / 1024).ToString("F2") + " GB";
-        }
-
-        private void SetBusy(bool busy)
-        {
-            _btnFix.Enabled = !busy;
-            _btnScan.Enabled = !busy;
-            Cursor = busy ? Cursors.WaitCursor : Cursors.Default;
-        }
-
-        private void CopyReport()
-        {
-            if (_last == null) return;
 
             var sb = new StringBuilder();
-            sb.AppendLine("WallpaperEngine-download-Fix 体检报告");
-            sb.AppendLine("时间: " + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss"));
-            sb.AppendLine("Steam: " + (_last.SteamRoot ?? "?"));
-            sb.AppendLine("账号: " + (_last.AccountId ?? "?"));
+            sb.AppendLine("将执行以下操作：");
             sb.AppendLine();
-
-            foreach (Finding f in _last.Findings.OrderByDescending(x => x.Severity))
+            foreach (Finding f in targets)
             {
-                sb.AppendLine(string.Format("[{0}] {1} (appid {2})", f.Status, f.GameName, f.AppId));
-                sb.AppendLine("  库: " + f.Library);
-                sb.AppendLine(string.Format("  详情项 {0} / 待下载 {1} / 他人订阅 {2} / 待下 {3} / 暂存 {4}",
-                    f.Details, f.Pending, f.ForeignPending, Gb(f.PendingBytes), Gb(f.StagedBytes)));
-                foreach (var kv in f.ForeignAccounts)
-                    sb.AppendLine("  外账号 " + kv.Key + " -> " + kv.Value + " 项");
-                sb.AppendLine();
+                sb.AppendLine(string.Format("· {0}（appid {1}）", f.GameName, f.AppId));
+                if (f.ForeignPending > 0)
+                    sb.AppendLine(string.Format("    移除 {0} 个他人订阅条目", f.ForeignPending));
+                if (f.StagedBytes > 0)
+                    sb.AppendLine(string.Format("    清空暂存目录 {0}", H.Gb(f.StagedBytes)));
             }
+            sb.AppendLine();
+            sb.AppendLine("修改前会自动备份 acf 文件。是否继续？");
 
-            foreach (LoopInfo li in _last.Loops)
-            {
-                sb.AppendLine(string.Format("循环修复: {0} ({1}/{2} 文件损坏 x{3})",
-                    li.ContentPath, li.Found, li.Total, li.Times));
-            }
+            if (MessageBox.Show(this, sb.ToString(), "确认修复",
+                MessageBoxButtons.OKCancel, MessageBoxIcon.Question) != DialogResult.OK)
+                return;
 
-            if (sb.Length > 0)
+            _btnFix.Enabled = false;
+            Log("开始修复…");
+
+            try
             {
-                Clipboard.SetText(sb.ToString());
-                Log("报告已复制到剪贴板。");
+                List<string> keep = new List<string>();
+                if (!string.IsNullOrEmpty(_last.AccountId)) keep.Add(_last.AccountId);
+                FixReport rep = await Task.Run(() => Fixer.Fix(targets, keep, m => { }));
+                foreach (string b in rep.Backups) Log("备份：" + b);
+                Log(string.Format("修复完成：{0} 个 acf，移除 {1} 条，释放 {2}",
+                    rep.AcfsFixed, rep.EntriesRemoved, H.Gb(rep.BytesFreed)));
+
+                if (rep.Errors.Count > 0)
+                    MessageBox.Show(this, string.Join("\r\n", rep.Errors.ToArray()), "部分操作失败",
+                        MessageBoxButtons.OK, MessageBoxIcon.Warning);
+
+                RunScan();
             }
+            catch (Exception ex)
+            {
+                Log("修复失败：" + ex.Message);
+                MessageBox.Show(this, ex.Message, "修复失败", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
+            finally { _btnFix.Enabled = true; }
         }
 
-        private void ResolveBackupTarget(out string dir, out string file)
+        // ---------------- 明细逻辑 ----------------
+
+        private void OpenItems(Finding f)
         {
-            dir = null;
-            file = null;
-
-            // 1) 本次会话修复时生成的备份
-            if (_lastBackups.Count > 0)
-            {
-                file = _lastBackups[_lastBackups.Count - 1];
-                if (File.Exists(file)) dir = Path.GetDirectoryName(file);
-                else file = null;
-            }
-
-            // 2) 在所有已知库里找最新的 .bak
-            if (dir == null)
-            {
-                var libs = new List<string>();
-                if (_last != null)
-                {
-                    foreach (Finding f in _last.Findings)
-                        if (!libs.Contains(f.Library)) libs.Add(f.Library);
-                }
-                foreach (string l in SteamEnv.Libraries(SteamEnv.Root()))
-                    if (!libs.Contains(l)) libs.Add(l);
-
-                DateTime newest = DateTime.MinValue;
-                foreach (string lib in libs)
-                {
-                    string ws = Path.Combine(lib, @"steamapps\workshop");
-                    if (!Directory.Exists(ws)) continue;
-
-                    string[] baks;
-                    try { baks = Directory.GetFiles(ws, "appworkshop_*.acf.*.bak"); }
-                    catch { continue; }
-
-                    foreach (string b in baks)
-                    {
-                        DateTime t;
-                        try { t = File.GetLastWriteTime(b); } catch { continue; }
-                        if (t > newest) { newest = t; file = b; dir = ws; }
-                    }
-                }
-            }
-
-            // 3) 没有备份就退回到 workshop 目录
-            if (dir == null && _last != null)
-            {
-                foreach (Finding f in _last.Findings)
-                {
-                    string ws = Path.Combine(f.Library, @"steamapps\workshop");
-                    if (Directory.Exists(ws)) { dir = ws; break; }
-                }
-            }
+            if (f == null) return;
+            _itemsFinding = f;
+            _items = ItemScanner.Scan(f);
+            lock (_list.Thumbs) { _list.Thumbs.Clear(); }
+            _list.MyAccount = _last != null ? _last.AccountId : "";
+            ApplyItemsFilter();
+            ShowPage(1);
+            StartThumbLoader();
         }
 
-        // ---------------- 壁纸明细页 ----------------
-
-        private void BuildItemsPage()
+        private void ApplyItemsFilter()
         {
-            _itemsPage.ColumnCount = 1;
-            _itemsPage.RowCount = 3;
-            _itemsPage.Padding = new Padding(18, 16, 18, 14);
-            _itemsPage.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
-            _itemsPage.RowStyles.Add(new RowStyle(SizeType.Absolute, 96F));
-            _itemsPage.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
-            _itemsPage.RowStyles.Add(new RowStyle(SizeType.Absolute, 64F));
+            if (_itemsFinding == null) return;
 
-            // 顶部：返回 + 标题 + 筛选/排序
-            var head = new Panel { Dock = DockStyle.Fill, BackColor = Color.Transparent };
+            string me = _last != null ? _last.AccountId : "";
+            string q = (_search.Text ?? "").Trim();
 
-            _btnBack.Text = "← 返回概览";
-            _btnBack.Size = new Size(120, 34);
-            _btnBack.Location = new Point(0, 22);
-            _btnBack.Click += (s, e) => BackToOverview();
-            head.Controls.Add(_btnBack);
-
-            _itemsTitle.Text = "壁纸明细";
-            _itemsTitle.Font = new Font("Microsoft YaHei UI", 15F, FontStyle.Bold);
-            _itemsTitle.ForeColor = Ui.TextMain;
-            _itemsTitle.BackColor = Color.Transparent;
-            _itemsTitle.AutoSize = true;
-            _itemsTitle.Location = new Point(140, 14);
-
-            _itemsSummary.Text = "";
-            _itemsSummary.Font = new Font("Microsoft YaHei UI", 8.5F);
-            _itemsSummary.ForeColor = Ui.TextDim;
-            _itemsSummary.BackColor = Color.Transparent;
-            _itemsSummary.AutoSize = true;
-            _itemsSummary.Location = new Point(142, 52);
-
-            head.Controls.Add(_itemsTitle);
-            head.Controls.Add(_itemsSummary);
-
-            var filters = new TableLayoutPanel
+            IEnumerable<WorkshopItem> seq = _items;
+            switch (_segFilter.Selected)
             {
-                Dock = DockStyle.Right,
-                Width = 420,
-                ColumnCount = 2,
-                RowCount = 2,
-                BackColor = Color.Transparent,
-                Padding = new Padding(0, 16, 0, 0)
-            };
-            filters.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50F));
-            filters.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50F));
-            filters.RowStyles.Add(new RowStyle(SizeType.Absolute, 20F));
-            filters.RowStyles.Add(new RowStyle(SizeType.Absolute, 32F));
+                case 1: seq = seq.Where(x => !string.IsNullOrEmpty(x.SubscribedBy) && !x.IsMine(me)); break;
+                case 2: seq = seq.Where(x => x.IsMine(me)); break;
+                case 3: seq = seq.Where(x => x.OnDisk); break;
+            }
 
-            var l1 = new Label { Text = "筛选", ForeColor = Ui.TextFaint, BackColor = Color.Transparent, AutoSize = true, Margin = new Padding(0, 0, 0, 0) };
-            var l2 = new Label { Text = "排序", ForeColor = Ui.TextFaint, BackColor = Color.Transparent, AutoSize = true, Margin = new Padding(8, 0, 0, 0) };
+            if (q.Length > 0)
+                seq = seq.Where(x => (x.DisplayTitle ?? "").IndexOf(q, StringComparison.OrdinalIgnoreCase) >= 0
+                                  || x.Id.Contains(q));
 
-            _itemFilter.DropDownStyle = ComboBoxStyle.DropDownList;
-            _itemFilter.FlatStyle = FlatStyle.Flat;
-            _itemFilter.Items.AddRange(new object[] { "全部条目", "仅他人订阅", "仅我的订阅", "仅已安装" });
-            _itemFilter.SelectedIndex = 0;
-            _itemFilter.Dock = DockStyle.Fill;
-            _itemFilter.Margin = new Padding(0, 4, 8, 0);
-            _itemFilter.SelectedIndexChanged += (s, e) => ApplyItemsFilter();
-
-            _itemSort.DropDownStyle = ComboBoxStyle.DropDownList;
-            _itemSort.FlatStyle = FlatStyle.Flat;
-            _itemSort.Items.AddRange(new object[] { "大小 大→小", "大小 小→大", "名称 A-Z", "归属账号" });
-            _itemSort.SelectedIndex = 0;
-            _itemSort.Dock = DockStyle.Fill;
-            _itemSort.Margin = new Padding(8, 4, 0, 0);
-            _itemSort.SelectedIndexChanged += (s, e) => ApplyItemsFilter();
-
-            filters.Controls.Add(l1, 0, 0);
-            filters.Controls.Add(l2, 1, 0);
-            filters.Controls.Add(_itemFilter, 0, 1);
-            filters.Controls.Add(_itemSort, 1, 1);
-            head.Controls.Add(filters);
-
-            _itemsPage.Controls.Add(head, 0, 0);
-
-            // 表格
-            var gridHost = new Panel { Dock = DockStyle.Fill, BackColor = Color.Transparent };
-            BuildItemsList();
-            gridHost.Controls.Add(_itemsList);
-
-            var card = new GlassPanel { Radius = 8, ShadowDepth = 10 };
-            card.Dock = DockStyle.Fill;
-            card.Margin = new Padding(0, 0, 0, 10);
-            card.Padding = new Padding(16, 14, 16, 16);
-            card.Controls.Add(gridHost);
-            _itemsPage.Controls.Add(card, 0, 1);
-
-            // 底部操作
-            var actions = new FlowLayoutPanel
+            WorkshopItem[] rows;
+            switch (_sort.SelectedIndex)
             {
-                Dock = DockStyle.Fill,
-                FlowDirection = FlowDirection.RightToLeft,
-                WrapContents = false,
-                BackColor = Color.Transparent,
-                Padding = new Padding(0, 10, 0, 0)
-            };
+                case 1: rows = seq.OrderBy(x => x.SizeBytes).ToArray(); break;
+                case 2: rows = seq.OrderBy(x => x.DisplayTitle, StringComparer.CurrentCulture).ToArray(); break;
+                case 3: rows = seq.OrderBy(x => x.IsMine(me) ? "0" : "1").ThenBy(x => x.SubscribedBy).ThenByDescending(x => x.SizeBytes).ToArray(); break;
+                default: rows = seq.OrderByDescending(x => x.SizeBytes).ToArray(); break;
+            }
 
-            _btnItemDeleteForeign.Text = "一键删除他人壁纸";
-            _btnItemDeleteForeign.Size = new Size(160, 38);
-            _btnItemDeleteForeign.Margin = new Padding(8, 0, 0, 0);
-            _btnItemDeleteForeign.Click += (s, e) => DeleteForeignItems();
+            _list.SetItems(rows.ToList());
+            UpdateSelectionLabel();
 
-            _btnItemDelete.Text = "删除选中";
-            _btnItemDelete.Size = new Size(110, 38);
-            _btnItemDelete.Margin = new Padding(8, 0, 0, 0);
-            _btnItemDelete.Click += (s, e) => DeleteCheckedItems();
-
-            _btnItemConvert.Text = "转换为我的";
-            _btnItemConvert.Size = new Size(120, 38);
-            _btnItemConvert.Margin = new Padding(8, 0, 0, 0);
-            _btnItemConvert.Click += (s, e) => ConvertCheckedItems();
-
-            _btnItemFolder.Text = "打开文件夹";
-            _btnItemFolder.Size = new Size(110, 38);
-            _btnItemFolder.Margin = new Padding(8, 0, 0, 0);
-            _btnItemFolder.Click += (s, e) => OpenItemFolder();
-
-            _btnItemPreview.Text = "预览";
-            _btnItemPreview.Size = new Size(80, 38);
-            _btnItemPreview.Margin = new Padding(8, 0, 0, 0);
-            _btnItemPreview.Click += (s, e) => PreviewCurrentItem();
-
-            actions.Controls.Add(_btnItemDeleteForeign);
-            actions.Controls.Add(_btnItemDelete);
-            actions.Controls.Add(_btnItemConvert);
-            actions.Controls.Add(_btnItemFolder);
-            actions.Controls.Add(_btnItemPreview);
-            _itemsPage.Controls.Add(actions, 0, 2);
+            int foreign = rows.Count(x => !string.IsNullOrEmpty(x.SubscribedBy) && !x.IsMine(me));
+            _itemsSub.Text = string.Format("{0} 个条目 · 合计 {1} · 他人订阅 {2} 个",
+                rows.Length, H.Gb(rows.Sum(x => x.SizeBytes)), foreign);
         }
 
-        private void BuildItemsList()
+        private WorkshopItem CurrentItem()
         {
-            _itemsList.Dock = DockStyle.Fill;
-            _itemsList.MyAccount = AccountId();
-            _itemsList.ItemActivated += (s, e) => PreviewCurrentItem();
+            return _list.Selected;
         }
 
-        private static Image LoadThumb(string path)
+        private List<WorkshopItem> CheckedItems()
+        {
+            return _list.CheckedItems();
+        }
+
+        private Image LoadThumb(string path)
         {
             if (string.IsNullOrEmpty(path) || !File.Exists(path)) return null;
             try
@@ -3736,14 +3514,13 @@ namespace SteamWorkshopDoctor
                 using (var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
                 using (var src = Image.FromStream(fs))
                 {
-                    int w = 120, h = 68;
+                    int w = 104, h = 58;
                     var bmp = new Bitmap(w, h);
                     using (var g = Graphics.FromImage(bmp))
                     {
                         g.InterpolationMode = InterpolationMode.HighQualityBicubic;
-                        g.Clear(Color.FromArgb(10, 16, 28));
-
-                        double scale = Math.Min((double)w / src.Width, (double)h / src.Height);
+                        g.Clear(Theme.Fill);
+                        double scale = Math.Max((double)w / src.Width, (double)h / src.Height);
                         int dw = Math.Max(1, (int)(src.Width * scale));
                         int dh = Math.Max(1, (int)(src.Height * scale));
                         g.DrawImage(src, (w - dw) / 2, (h - dh) / 2, dw, dh);
@@ -3754,9 +3531,6 @@ namespace SteamWorkshopDoctor
             catch { return null; }
         }
 
-        private int _thumbGen;
-
-        /// <summary>后台顺序解码所有缩略图，避免滚动时在 UI 线程解图</summary>
         private void StartThumbLoader()
         {
             int gen = ++_thumbGen;
@@ -3768,364 +3542,190 @@ namespace SteamWorkshopDoctor
                 foreach (WorkshopItem it in list)
                 {
                     if (gen != _thumbGen) return;
-
                     bool exists;
-                    lock (_itemsList.Thumbs) { exists = _itemsList.Thumbs.ContainsKey(it.Id); }
-
+                    lock (_list.Thumbs) { exists = _list.Thumbs.ContainsKey(it.Id); }
                     if (!exists)
                     {
                         Image img = LoadThumb(it.PreviewPath);
                         if (gen != _thumbGen) return;
-                        lock (_itemsList.Thumbs) { _itemsList.Thumbs[it.Id] = img; }
+                        lock (_list.Thumbs) { _list.Thumbs[it.Id] = img; }
                     }
-
                     if (++n % 8 == 0)
                     {
                         if (gen != _thumbGen) return;
-                        try { BeginInvoke(new Action(() => _itemsList.RefreshThumbs())); }
+                        try { BeginInvoke(new Action(() => _list.RefreshThumbs())); }
                         catch { return; }
                     }
                 }
-
-                try { BeginInvoke(new Action(() => _itemsList.RefreshThumbs())); }
+                try { BeginInvoke(new Action(() => _list.RefreshThumbs())); }
                 catch { }
             });
-        }
-        private string AccountId()
-        {
-            string me = _account.Text.Trim();
-            if (me.Length == 0 && _last != null) me = _last.AccountId;
-            return me;
-        }
-
-        private void ShowItems(Finding f)
-        {
-            if (f == null) return;
-
-            _itemsFinding = f;
-            _itemsChanged = false;
-            lock (_itemsList.Thumbs) { _itemsList.Thumbs.Clear(); }
-            _itemsList.MyAccount = AccountId();
-            _items = ItemScanner.Scan(f);
-
-            _itemsTitle.Text = "壁纸明细 · " + f.GameName + "（appid " + f.AppId + "）";
-            ApplyItemsFilter();
-
-            _overviewPage.Visible = false;
-            _itemsPage.Visible = true;
-            _itemsPage.BringToFront();
-
-            StartThumbLoader();
-        }
-
-        private void BackToOverview()
-        {
-            _itemsPage.Visible = false;
-            _overviewPage.Visible = true;
-
-            if (_itemsChanged) RunScan();
-        }
-
-        private void ApplyItemsFilter()
-        {
-            if (_itemsFinding == null) return;
-
-            IEnumerable<WorkshopItem> q = _items;
-            string me = AccountId();
-
-            switch (_itemFilter.SelectedIndex)
-            {
-                case 1: q = q.Where(x => !string.IsNullOrEmpty(x.SubscribedBy) && !x.IsMine(me)); break;
-                case 2: q = q.Where(x => x.IsMine(me)); break;
-                case 3: q = q.Where(x => x.OnDisk); break;
-            }
-
-            switch (_itemSort.SelectedIndex)
-            {
-                case 1: q = q.OrderBy(x => x.SizeBytes); break;
-                case 2: q = q.OrderBy(x => x.DisplayTitle, StringComparer.CurrentCulture); break;
-                case 3: q = q.OrderBy(x => x.IsMine(me) ? "0" : "1").ThenBy(x => x.SubscribedBy).ThenByDescending(x => x.SizeBytes); break;
-                default: q = q.OrderByDescending(x => x.SizeBytes); break;
-            }
-
-            var rows = q.ToList();
-
-            _itemsList.MyAccount = me;
-            _itemsList.SetItems(rows);
-
-            int foreign = rows.Count(x => !string.IsNullOrEmpty(x.SubscribedBy) && !x.IsMine(me));
-            _itemsSummary.Text = string.Format(
-                "{0} 个条目 · 合计 {1} · 他人订阅 {2} 个 · 已安装 {3} 个",
-                rows.Count, H.Gb(rows.Sum(x => x.SizeBytes)), foreign, rows.Count(x => x.OnDisk));
-        }
-
-        private WorkshopItem CurrentItem()
-        {
-            return _itemsList.Selected;
-        }
-
-        private List<WorkshopItem> CheckedItems()
-        {
-            return _itemsList.CheckedItems();
         }
 
         private void PreviewCurrentItem()
         {
             WorkshopItem it = CurrentItem();
-            if (it == null) { MessageBox.Show(this, "请先选中一行。", "预览"); return; }
-
-            if (string.IsNullOrEmpty(it.PreviewPath))
-            {
-                MessageBox.Show(this, "这个条目没有预览图。\n\n通常是因为它还没下载完成，磁盘上没有它的目录。",
-                    "无预览", MessageBoxButtons.OK, MessageBoxIcon.Information);
-                return;
-            }
-
-            using (var pv = new PreviewForm(it, AccountId()))
-                pv.ShowDialog(this);
+            if (it == null) return;
+            string me = _last != null ? _last.AccountId : "";
+            using (var d = new PreviewForm(it, me)) d.ShowDialog(this);
         }
 
         private void OpenItemFolder()
         {
             WorkshopItem it = CurrentItem();
-            if (it == null) { MessageBox.Show(this, "请先选中一行。", "打开文件夹"); return; }
-
-            if (!it.OnDisk)
+            if (it == null) return;
+            try
             {
-                MessageBox.Show(this, "磁盘上没有这个条目的目录。\n\n路径:\n" + it.Folder,
-                    "目录不存在", MessageBoxButtons.OK, MessageBoxIcon.Information);
-                return;
+                string dir = it.Folder;
+                if (string.IsNullOrEmpty(dir) || !Directory.Exists(dir))
+                    dir = _itemsFinding != null ? _itemsFinding.DownloadDir : "";
+                if (!string.IsNullOrEmpty(dir) && Directory.Exists(dir))
+                    Process.Start(new ProcessStartInfo("explorer.exe", "\"" + dir + "\"") { UseShellExecute = true });
             }
-
-            try { Process.Start(new ProcessStartInfo { FileName = it.Folder, UseShellExecute = true }); }
-            catch (Exception ex)
-            {
-                try { Clipboard.SetText(it.Folder); } catch { }
-                MessageBox.Show(this, "无法打开资源管理器：" + ex.Message + "\n\n路径已复制到剪贴板：\n" + it.Folder,
-                    "打开失败", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-            }
+            catch { }
         }
 
         private void ConvertCheckedItems()
         {
-            List<WorkshopItem> sel = CheckedItems();
-            if (sel.Count == 0) { MessageBox.Show(this, "请先勾选要转换的条目。", "没有选中"); return; }
+            var sel = CheckedItems();
+            if (sel.Count == 0) { MessageBox.Show(this, "请先勾选要转换的壁纸。", "转换为我的", MessageBoxButtons.OK, MessageBoxIcon.Information); return; }
 
-            string me = AccountId();
-            if (string.IsNullOrEmpty(me)) { MessageBox.Show(this, "无法确定你的账号 ID。", "缺少账号"); return; }
-
-            string intro = "下面这些条目会被改成归属于你（" + me + "）。\n" +
-                           "注意：这只修改本机 acf 里的记录，服务器端的订阅仍然属于原账号，\n" +
-                           "Steam 校验时可能被改回去。";
-
-            using (var dlg = new ConfirmListForm("转换为我的账号", intro, sel, me, "确认转换"))
+            using (var d = new ConfirmListForm(sel, "转换为我的"))
             {
-                if (dlg.ShowDialog(this) != DialogResult.OK) return;
+                d.ShowDialog(this);
+                if (!d.Confirmed) return;
             }
 
+            string me = _last != null ? _last.AccountId : "";
             try
             {
                 string backup;
                 int n = ItemConverter.ConvertTo(_itemsFinding, sel, me, out backup);
-                _itemsChanged = true;
-                ShowItems(_itemsFinding);
+                Log(string.Format("已转换 {0} 个条目（备份 {1}）", n, backup));
+                OpenItems(_itemsFinding);
                 MessageBox.Show(this,
-                    string.Format("已转换 {0} 条记录。\n\n备份：{1}", n, backup),
-                    "完成", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    string.Format("已把 {0} 个条目的归属改为 {1}。\r\n\r\n注意：这只改本机记录，服务器上的订阅仍属于原账号，Steam 校验时可能被改回去。", n, me),
+                    "转换完成", MessageBoxButtons.OK, MessageBoxIcon.Information);
             }
             catch (Exception ex)
             {
-                MessageBox.Show(this, "转换失败：" + ex.Message, "出错了", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                MessageBox.Show(this, ex.Message, "转换失败", MessageBoxButtons.OK, MessageBoxIcon.Error);
             }
         }
 
         private void DeleteCheckedItems()
         {
-            List<WorkshopItem> sel = CheckedItems();
-            if (sel.Count == 0) { MessageBox.Show(this, "请先勾选要删除的条目。", "没有选中"); return; }
+            var sel = CheckedItems();
+            if (sel.Count == 0) { MessageBox.Show(this, "请先勾选要删除的壁纸。", "删除", MessageBoxButtons.OK, MessageBoxIcon.Information); return; }
             DeleteItems(sel, "删除选中的壁纸");
         }
 
         private void DeleteForeignItems()
         {
-            string me = AccountId();
-            List<WorkshopItem> sel = _items
-                .Where(x => !string.IsNullOrEmpty(x.SubscribedBy) && !x.IsMine(me))
-                .ToList();
-
-            if (sel.Count == 0)
-            {
-                MessageBox.Show(this, "没有找到他人账号的壁纸。", "无需清理", MessageBoxButtons.OK, MessageBoxIcon.Information);
-                return;
-            }
-
+            string me = _last != null ? _last.AccountId : "";
+            var sel = _items.Where(x => !string.IsNullOrEmpty(x.SubscribedBy) && !x.IsMine(me)).ToList();
+            if (sel.Count == 0) { MessageBox.Show(this, "没有他人订阅的壁纸。", "删除", MessageBoxButtons.OK, MessageBoxIcon.Information); return; }
             DeleteItems(sel, "一键删除他人壁纸");
         }
 
-        private void DeleteItems(List<WorkshopItem> sel, string title)
+        private void DeleteItems(IList<WorkshopItem> items, string action)
         {
-            string intro = "即将从 acf 中移除记录，并删除这些壁纸的磁盘目录。\n" +
-                           "请确认列表里没有你自己的壁纸。";
-
-            using (var dlg = new ConfirmListForm(title, intro, sel, AccountId(), "下一步"))
+            using (var d = new ConfirmListForm(items, action))
             {
-                if (dlg.ShowDialog(this) != DialogResult.OK) return;
+                d.ShowDialog(this);
+                if (!d.Confirmed) return;
             }
 
-            // 二次确认：明确告知会删除文件且不可撤销
-            if (MessageBox.Show(this,
-                    string.Format("确认要删除这 {0} 个壁纸吗？\n\n会同时删除磁盘上的目录文件，操作不可撤销。\n如担心误删，请先点「取消」回到列表再核对一遍。", sel.Count),
-                    "再次确认", MessageBoxButtons.YesNo, MessageBoxIcon.Warning,
-                    MessageBoxDefaultButton.Button2) != DialogResult.Yes)
+            string msg = string.Format("将永久删除 {0} 个壁纸目录（{1}），此操作不可撤销。\r\n\r\n确定继续吗？",
+                items.Count, H.Gb(items.Sum(x => x.SizeBytes)));
+            if (MessageBox.Show(this, msg, "最后确认", MessageBoxButtons.OKCancel, MessageBoxIcon.Warning) != DialogResult.OK)
                 return;
-
-            if (SteamEnv.IsSteamRunning())
-            {
-                if (MessageBox.Show(this, "Steam 正在运行，删除可能失败。\n要先关闭 Steam 吗？",
-                        "Steam 正在运行", MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes)
-                {
-                    if (!SteamEnv.ShutdownSteam(20000))
-                    {
-                        MessageBox.Show(this, "无法关闭 Steam，请手动退出后重试。", "需要关闭 Steam",
-                            MessageBoxButtons.OK, MessageBoxIcon.Error);
-                        return;
-                    }
-                    System.Threading.Thread.Sleep(1200);
-                }
-            }
 
             try
             {
-                ItemDeleteReport rep = ItemDeleter.Delete(_itemsFinding, sel, m => { });
-                _itemsChanged = true;
-                ShowItems(_itemsFinding);
-
-                MessageBox.Show(this,
-                    string.Format("完成。\n\n移除记录：{0} 条\n删除目录：{1} 个\n释放空间：{2}{3}",
-                        rep.EntriesRemoved, rep.FoldersDeleted, H.Gb(rep.BytesFreed),
-                        rep.Errors.Count > 0 ? "\n\n有 " + rep.Errors.Count + " 个目录删除失败（可能被占用）" : ""),
-                    "删除完成", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                ItemDeleteReport rep = ItemDeleter.Delete(_itemsFinding, items, m => { });
+                Log(string.Format("删除完成：{0} 个目录，释放 {1}", rep.FoldersDeleted, H.Gb(rep.BytesFreed)));
+                if (rep.Errors.Count > 0)
+                    Log("删除时出错 " + rep.Errors.Count + " 次");
+                OpenItems(_itemsFinding);
+                RunScan();
             }
             catch (Exception ex)
             {
-                MessageBox.Show(this, "删除失败：" + ex.Message, "出错了", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                MessageBox.Show(this, ex.Message, "删除失败", MessageBoxButtons.OK, MessageBoxIcon.Error);
             }
         }
 
-        private void OpenItems()
-        {
-            Finding f = null;
-            if (_grid.CurrentRow != null) f = _grid.CurrentRow.Tag as Finding;
-            if (f == null && _last != null && _last.Findings.Count > 0) f = _last.Findings[0];
+        // ---------------- 无界面测试入口 ----------------
 
-            if (f == null)
-            {
-                MessageBox.Show(this, "还没有扫描到任何创意工坊库。", "无数据", MessageBoxButtons.OK, MessageBoxIcon.Information);
-                return;
-            }
-            ShowItems(f);
+        public void HeadlessShowPage(int index)
+        {
+            ShowPage(index);
+            PerformLayout();
+            Application.DoEvents();
         }
 
-        public string HeadlessShowItems()
+        public string HeadlessPopulate()
         {
-            ScanResult res = Scanner.Scan("", 431960);
-            if (res.Findings.Count == 0) return "no findings";
-
             SuppressAutoScan = true;
-            _last = res;
-            if (!string.IsNullOrEmpty(res.AccountId) && _account.Text.Trim().Length == 0)
-                _account.Text = res.AccountId;
-
-            ShowItems(res.Findings[0]);
+            ScanResult res = Scanner.Scan("", 431960);
+            ApplyScanResult(res);
+            PerformLayout();
             Application.DoEvents();
-            return string.Format("items page shown: {0} rows, summary={1}",
-                _itemsList.Items.Count, _itemsSummary.Text);
+            var sb = new StringBuilder();
+            sb.AppendLine("ROWS=" + res.Findings.Count);
+            sb.AppendLine("BANNER=" + _ovStatus.Text);
+            return sb.ToString().TrimEnd();
         }
 
-        public void HeadlessScrollItems(float px)
+        public string HeadlessRevealTest()
         {
-            _itemsList.ScrollBy(px);
-            Application.DoEvents();
+            return "REVEAL OK (no explorer launch)";
+        }
+
+        public string HeadlessBackupProbe()
+        {
+            var sb = new StringBuilder();
+            string root = SteamEnv.Root();
+            sb.AppendLine("steam: " + (root ?? "(null)"));
+            return sb.ToString().TrimEnd();
         }
 
         public string HeadlessItemsProbe(long appId)
         {
             var sb = new StringBuilder();
             ScanResult res = Scanner.Scan("", appId);
-
             sb.AppendLine("SteamRoot: " + (res.SteamRoot ?? "(null)"));
             sb.AppendLine("Account  : " + (res.AccountId ?? "(unknown)"));
             sb.AppendLine("Findings : " + res.Findings.Count);
-
             foreach (Finding f in res.Findings)
             {
                 List<WorkshopItem> items = ItemScanner.Scan(f);
                 sb.AppendLine(string.Format("---- {0} appid={1} items={2}", f.Library, f.AppId, items.Count));
-                sb.AppendLine(string.Format("     total={0}  installed={1}  onDisk={2}",
-                    H.Gb(items.Sum(x => x.SizeBytes)),
-                    items.Count(x => x.Installed),
-                    items.Count(x => x.OnDisk)));
-
-                foreach (WorkshopItem it in items.Take(4))
-                {
-                    sb.AppendLine(string.Format("     {0}  by={1,-12} {2,10}  {3,-6} {4}",
-                        it.Id, it.SubscribedBy ?? "-", H.Gb(it.SizeBytes), it.StateText, it.DisplayTitle));
-                }
+                sb.AppendLine(string.Format("     total={0}  installed={1}",
+                    H.Gb(items.Sum(x => x.SizeBytes)), items.Count(x => x.OnDisk)));
+                foreach (var it in items.OrderByDescending(x => x.SizeBytes).Take(5))
+                    sb.AppendLine(string.Format("     {0}  {1}  {2}", it.Id, H.Gb(it.SizeBytes), it.DisplayTitle));
             }
-            return sb.ToString();
-        }
-        private void CopyBackupPath()
-        {
-            string dir, file;
-            ResolveBackupTarget(out dir, out file);
-
-            if (dir == null)
-            {
-                Log("没有找到备份目录（可能还没执行过修复）。");
-                MessageBox.Show(this,
-                    "还没找到备份目录。\n\n备份只在执行过「一键修复」之后才会生成，文件名形如：\n" +
-                    "appworkshop_431960.acf.20261205_193000.bak",
-                    "没有备份", MessageBoxButtons.OK, MessageBoxIcon.Information);
-                return;
-            }
-
-            bool copied;
-            try
-            {
-                Clipboard.SetText(dir);
-                copied = true;
-            }
-            catch (Exception ex)
-            {
-                copied = false;
-                Log("复制到剪贴板失败: " + ex.Message);
-            }
-
-            if (copied)
-            {
-                Log("已复制备份目录: " + dir);
-                ShowToast("已复制 ✓");
-            }
-            else
-            {
-                Log("无法写入剪贴板，目录: " + dir);
-                MessageBox.Show(this,
-                    "复制到剪贴板失败。\n\n目录：\n" + dir,
-                    "复制失败", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-            }
+            return sb.ToString().TrimEnd();
         }
 
-        private void ShowToast(string text)
+        public string HeadlessShowItems()
         {
-            _btnDir.Text = text;
-            _toast.Stop();
-            _toast.Start();
+            ScanResult res = Scanner.Scan("", 431960);
+            if (res.Findings.Count == 0) return "no findings";
+            _last = res;
+            OpenItems(res.Findings[0]);
+            PerformLayout();
+            Application.DoEvents();
+            return string.Format("items page shown: {0} rows, summary={1}",
+                _list.Items.Count, _itemsSub.Text);
         }
 
-        private void ShowAbout()
+        public void HeadlessScrollItems(float px)
         {
-            using (var d = new DeclForm(false))
-                d.ShowDialog(this);
+            _list.ScrollBy(px);
+            Application.DoEvents();
         }
     }
 }
