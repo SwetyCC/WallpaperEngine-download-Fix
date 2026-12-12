@@ -1536,7 +1536,20 @@ namespace SteamWorkshopDoctor
     /// <summary>侧边栏导航行</summary>
     internal class NavRow : Control
     {
-        public bool Selected;
+        private bool _selected;
+
+        /// <summary>改值即重绘，避免旧的选中项残留粗体</summary>
+        public bool Selected
+        {
+            get { return _selected; }
+            set
+            {
+                if (_selected == value) return;
+                _selected = value;
+                Invalidate();
+            }
+        }
+
         public string Glyph = "";
         private bool _hot;
 
@@ -2802,7 +2815,8 @@ internal static class Legal
             _pageLog.Visible = index == 2;
             _pageSettings.Visible = index == 3;
             if (index == 2) _logBox.SelectionStart = _logBox.TextLength;
-            _pageOverview.Invalidate(); _pageItems.Invalidate(); _pageLog.Invalidate();
+            _pageOverview.Invalidate(); _pageItems.Invalidate(); _pageLog.Invalidate(); _pageSettings.Invalidate();
+            _navOverview.Invalidate(); _navItems.Invalidate(); _navLog.Invalidate(); _navSettings.Invalidate();
         }
 
         private Panel BuildHeader(string title, string sub, out Label subLabel, params Control[] actions)
