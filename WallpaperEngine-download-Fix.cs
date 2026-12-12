@@ -2810,6 +2810,9 @@ internal static class Legal
             _navLog.Selected = index == 2;
             _navSettings.Selected = index == 3;
 
+            if (index == 1 && _itemsFinding == null && _last != null && _last.Findings.Count > 0)
+                LoadItems(_last.Findings[0]);
+
             _pageOverview.Visible = index == 0;
             _pageItems.Visible = index == 1;
             _pageLog.Visible = index == 2;
@@ -2944,7 +2947,7 @@ internal static class Legal
             var tableCard = new Card { Dock = DockStyle.Fill, Padding = new Padding(8, 4, 8, 8) };
             _libTable = new TableList { Dock = DockStyle.Fill };
             _libTable.SelectionChanged += (s, e) => { };
-            _libTable.Activate += (s, e) => { if (_libTable.Selected >= 0) OpenItems(_last.Findings[_libTable.Selected]); };
+            _libTable.Activate += (s, e) => { if (_libTable.Selected >= 0) ShowItems(_last.Findings[_libTable.Selected]); };
             tableCard.Controls.Add(_libTable);
 
             // 说明卡片：填满剩余空间，同时告诉用户这个工具做什么
@@ -3163,7 +3166,7 @@ internal static class Legal
             ApplyThemeToInput();
 
             card.Controls.Add(SettingRow("账号 ID（可选）", "留空则自动从 Steam 配置读取当前账号", _accBox));
-            card.Controls.Add(SettingRow("深色外观", "立即切换，选择会被记住", _swTheme));
+            card.Controls.Add(SettingRow("深色外观", "", _swTheme));
             card.Controls.Add(SettingRow("仅扫描 Wallpaper Engine", "只处理 appid 431960，忽略其他创意工坊", _swOnlyWpe));
 
             var note = new Label
@@ -3213,8 +3216,16 @@ internal static class Legal
             host.Controls.Add(right);
 
             row.Controls.Add(host);
-            row.Controls.Add(t);
-            row.Controls.Add(d);
+            if (string.IsNullOrEmpty(desc))
+            {
+                t.Top = (row.Height - t.Height) / 2;
+                row.Controls.Add(t);
+            }
+            else
+            {
+                row.Controls.Add(t);
+                row.Controls.Add(d);
+            }
             row.Paint += (s, e) =>
             {
                 using (var pen = new Pen(Theme.Sep, 1f))
@@ -3462,7 +3473,8 @@ internal static class Legal
 
         // ---------------- 明细逻辑 ----------------
 
-        private void OpenItems(Finding f)
+        /// <summary>加载某个创意的条目，不切页</summary>
+        private void LoadItems(Finding f)
         {
             if (f == null) return;
             _itemsFinding = f;
@@ -3470,8 +3482,14 @@ internal static class Legal
             lock (_list.Thumbs) { _list.Thumbs.Clear(); }
             _list.MyAccount = _last != null ? _last.AccountId : "";
             ApplyItemsFilter();
-            ShowPage(1);
             StartThumbLoader();
+        }
+
+        /// <summary>加载并切到壁纸页</summary>
+        private void ShowItems(Finding f)
+        {
+            LoadItems(f);
+            ShowPage(1);
         }
 
         private void ApplyItemsFilter()
@@ -3616,7 +3634,7 @@ internal static class Legal
                 string backup;
                 int n = ItemConverter.ConvertTo(_itemsFinding, sel, me, out backup);
                 Log(string.Format("已转换 {0} 个条目（备份 {1}）", n, backup));
-                OpenItems(_itemsFinding);
+                LoadItems(_itemsFinding);
                 MessageBox.Show(this,
                     string.Format("已把 {0} 个条目的归属改为 {1}。\r\n\r\n注意：这只改本机记录，服务器上的订阅仍属于原账号，Steam 校验时可能被改回去。", n, me),
                     "转换完成", MessageBoxButtons.OK, MessageBoxIcon.Information);
@@ -3661,7 +3679,7 @@ internal static class Legal
                 Log(string.Format("删除完成：{0} 个目录，释放 {1}", rep.FoldersDeleted, H.Gb(rep.BytesFreed)));
                 if (rep.Errors.Count > 0)
                     Log("删除时出错 " + rep.Errors.Count + " 次");
-                OpenItems(_itemsFinding);
+                LoadItems(_itemsFinding);
                 RunScan();
             }
             catch (Exception ex)
@@ -3729,7 +3747,7 @@ internal static class Legal
             ScanResult res = Scanner.Scan("", 431960);
             if (res.Findings.Count == 0) return "no findings";
             _last = res;
-            OpenItems(res.Findings[0]);
+            ShowItems(res.Findings[0]);
             PerformLayout();
             Application.DoEvents();
             return string.Format("items page shown: {0} rows, summary={1}",
