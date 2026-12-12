@@ -148,6 +148,8 @@ namespace SteamWorkshopDoctor
                             int page;
                             if (int.TryParse(args[2], out page)) f.HeadlessShowPage(page);
                         }
+                        if (args.Length >= 4 && args[3].Equals("toggle", StringComparison.OrdinalIgnoreCase))
+                            f.HeadlessToggleTheme();
                         f.PerformLayout();
                         Application.DoEvents();
                         System.Threading.Thread.Sleep(250);
@@ -1953,7 +1955,7 @@ namespace SteamWorkshopDoctor
     {
         public string Caption = "";
         public string Value = "-";
-        public Color ValueColor = Theme.Label;
+        public bool DangerValue;
 
         public StatTile()
         {
@@ -1972,7 +1974,7 @@ namespace SteamWorkshopDoctor
             Draw.Stroke(g, r, Theme.Radius, Theme.Sep);
 
             Draw.Text(g, Value, Theme.FTitle, new Rectangle(16, 10, Width - 32, 30),
-                ValueColor == Theme.Label ? Theme.Label : ValueColor, Draw.LeftMid);
+                DangerValue ? Theme.Danger : Theme.Label, Draw.LeftMid);
             Draw.Text(g, Caption, Theme.FCaption, new Rectangle(16, 40, Width - 32, 18),
                 Theme.Label2, Draw.LeftMid);
         }
@@ -3499,6 +3501,8 @@ internal static class Legal
             _logBox.ForeColor = Theme.Label2;
 
             ApplyThemeToInput();
+            if (_swTheme != null) _swTheme.On = Theme.Mode == AppTheme.Dark;
+            if (_swOnlyWpe != null) _swOnlyWpe.On = Prefs.OnlyWpe;
             if (_logBox != null) NativeTheme.Apply(_logBox.Handle);
             _sort.Invalidate();
 
@@ -3517,6 +3521,13 @@ internal static class Legal
                     else if (tag == "2") l.ForeColor = Theme.Label2;
                     else if (tag == "3") l.ForeColor = Theme.Label3;
                 }
+
+                // 容器面板（标题条、工具栏、底栏）建的时候用的是当时的页面色，
+                // 切换主题必须跟着改，否则会留下一条浅色带子
+                var pnl = c as Panel;
+                if (pnl != null && !(pnl is Card) && pnl.BackColor != Color.Transparent)
+                    pnl.BackColor = Theme.Page;
+
                 if (c.HasChildren) ApplyTree(c);
                 c.Invalidate();
             }
@@ -3581,7 +3592,7 @@ internal static class Legal
                 SetStatus("一切正常", "没有发现其他账号的订阅残留，暂存区也是干净的。", 0);
 
             _stForeign.Value = foreign.ToString();
-            _stForeign.ValueColor = foreign > 0 ? Theme.Danger : Theme.Label;
+            _stForeign.DangerValue = foreign > 0;
             _stPending.Value = pending.ToString();
             _stSpace.Value = (bytes + staged) > 0 ? H.Gb(bytes + staged) : "0 GB";
             _stForeign.Invalidate(); _stPending.Invalidate(); _stSpace.Invalidate();
@@ -3891,6 +3902,14 @@ internal static class Legal
         }
 
         // ---------------- 无界面测试入口 ----------------
+
+        public void HeadlessToggleTheme()
+        {
+            Theme.Toggle();
+            ApplyTheme();
+            PerformLayout();
+            Application.DoEvents();
+        }
 
         public void HeadlessShowPage(int index)
         {
