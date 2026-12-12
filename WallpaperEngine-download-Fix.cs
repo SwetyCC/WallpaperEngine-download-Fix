@@ -3160,48 +3160,7 @@ internal static class Legal
             _libTable.Activate += (s, e) => { if (_libTable.Selected >= 0) ShowItems(_last.Findings[_libTable.Selected]); };
             tableCard.Controls.Add(_libTable);
 
-            // 说明卡片：填满剩余空间，同时告诉用户这个工具做什么
-            var info = new Card { Dock = DockStyle.Bottom, Height = 186, Padding = new Padding(20) };
-            var infoTitle = new Label
-            {
-                Text = "这个工具做什么",
-                Font = Theme.FHeadline,
-                ForeColor = Theme.Label,
-                BackColor = Color.Transparent,
-                AutoSize = true,
-                Location = new Point(20, 18),
-                Tag = "1"
-            };
-            var infoBody = new Label
-            {
-                Text = "· 找出其他账号写进你的库里、但你没订阅的创意工坊条目\r\n" +
-                       "· 清空 Steam 反复重下的暂存目录，止住“校验→重下→失败”的循环\r\n" +
-                       "· 修改前自动备份 acf，随时可以还原",
-                Font = Theme.FSub,
-                ForeColor = Theme.Label2,
-                BackColor = Color.Transparent,
-                AutoSize = true,
-                Location = new Point(22, 48),
-                Tag = "2"
-            };
-            var hint = new Label
-            {
-                Text = "F5 重新扫描    Ctrl+1 / 2 / 3 切换页面",
-                Font = Theme.FCaption,
-                ForeColor = Theme.Label3,
-                BackColor = Color.Transparent,
-                AutoSize = true,
-                Anchor = AnchorStyles.Left | AnchorStyles.Bottom,
-                Location = new Point(22, 150),
-                Tag = "3"
-            };
-            info.Resize += (s, e) => { hint.Top = Math.Max(118, info.Height - 34); };
-            info.Controls.Add(infoTitle);
-            info.Controls.Add(infoBody);
-            info.Controls.Add(hint);
-
             page.Controls.Add(tableCard);
-            page.Controls.Add(info);
             page.Controls.Add(stats);
             page.Controls.Add(status);
             page.Controls.Add(header);
