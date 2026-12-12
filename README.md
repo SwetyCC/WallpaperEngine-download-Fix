@@ -181,7 +181,3 @@ $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 ## 许可
 
 [MIT](LICENSE)
-
-## 致谢
-
-开发过程中使用了 AI 编程助手（DeepSeek Harness）辅助完成编码、调试与文档撰写。
