@@ -9,7 +9,7 @@ st.txt
 appworkshop_*.acf.*
 
 # 构建产物（由 Releases 与 CI 提供）
-WallpaperEngine-download-Fix.exe
+*.exe
 doctor-console.exe
 SHA256.txt
 
