@@ -87,6 +87,44 @@ namespace SteamWorkshopDoctor
                 Console.WriteLine("log = " + (Diag.LogFile ?? "(none)"));
                 return;
             }
+            if (args.Length > 0 && args[0].Equals("/envtest", StringComparison.OrdinalIgnoreCase))
+            {
+                foreach (string l in Diag.EnvironmentLines()) Console.WriteLine(l);
+                return;
+            }
+
+            if (args.Length >= 2 && args[0].Equals("/renderconsent", StringComparison.OrdinalIgnoreCase))
+            {
+                Application.EnableVisualStyles();
+                Application.SetCompatibleTextRenderingDefault(false);
+                Prefs.Load();
+                Theme.Mode = Prefs.Theme == "dark" ? AppTheme.Dark : AppTheme.Light;
+                using (var f = new VerboseConsentForm())
+                {
+                    f.Show();
+                    Application.DoEvents();
+                    System.Threading.Thread.Sleep(250);
+                    Application.DoEvents();
+                    using (var bmp = new Bitmap(f.Width, f.Height))
+                    {
+                        f.DrawToBitmap(bmp, new Rectangle(0, 0, f.Width, f.Height));
+                        bmp.Save(args[1], System.Drawing.Imaging.ImageFormat.Png);
+                    }
+                    f.Close();
+                }
+                Console.WriteLine("RENDER OK -> " + args[1]);
+                return;
+            }
+            if (args.Length > 0 && args[0].Equals("/logverbose", StringComparison.OrdinalIgnoreCase))
+            {
+                Diag.Verbose = true;
+                Diag.Start("详细日志");
+                Diag.Line("测试：开启后的第一条");
+                Console.WriteLine("log = " + Diag.LogFile);
+                Console.WriteLine();
+                Console.WriteLine(File.ReadAllText(Diag.LogFile, Encoding.UTF8));
+                return;
+            }
             if (args.Length > 0 && args[0].Equals("/logtest", StringComparison.OrdinalIgnoreCase))
             {
                 Diag.Start("自检");
@@ -2531,8 +2569,13 @@ namespace SteamWorkshopDoctor
                     LogFile = Path.Combine(LogDir, "run-" + DateTime.Now.ToString("yyyyMMdd-HHmmss") + ".log");
                     var head = new StringBuilder();
                     head.AppendLine("WallpaperEngine-download-Fix " + Version);
-                    head.AppendLine("系统   " + Environment.OSVersion.VersionString + "  管理员 " + (IsElevated ? "是" : "否"));
+                    if (!Verbose)
+                        head.AppendLine("系统   " + Environment.OSVersion.VersionString + "  管理员 " + (IsElevated ? "是" : "否"));
                     head.AppendLine("开始   " + reason);
+                    if (Verbose)
+                    {
+                        foreach (string l in EnvironmentLines()) head.AppendLine(l);
+                    }
                     File.WriteAllText(LogFile, head.ToString(), new UTF8Encoding(false));
                     Prune(LogDir, "run-*.log", 20);
                     _startedAt = DateTime.Now;
@@ -2560,6 +2603,180 @@ namespace SteamWorkshopDoctor
                 : ((int)span.TotalMinutes) + " 分钟";
 
             Line("结束记录 · " + reason + " · 运行 " + dur);
+        }
+
+        // ---------------- 环境采集（仅详细日志模式） ----------------
+
+        [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+        private class MEMORYSTATUSEX
+        {
+            public uint dwLength;
+            public uint dwMemoryLoad;
+            public ulong ullTotalPhys;
+            public ulong ullAvailPhys;
+            public ulong ullTotalPageFile;
+            public ulong ullAvailPageFile;
+            public ulong ullTotalVirtual;
+            public ulong ullAvailVirtual;
+            public ulong ullAvailExtendedVirtual;
+        }
+
+        [System.Runtime.InteropServices.DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool GlobalMemoryStatusEx(MEMORYSTATUSEX buffer);
+
+        private static string Reg(string path, string name)
+        {
+            try
+            {
+                using (var k = Registry.LocalMachine.OpenSubKey(path))
+                {
+                    if (k == null) return "";
+                    object v = k.GetValue(name);
+                    return v == null ? "" : v.ToString().Trim();
+                }
+            }
+            catch { return ""; }
+        }
+
+        private static string Ram()
+        {
+            try
+            {
+                var m = new MEMORYSTATUSEX();
+                m.dwLength = (uint)System.Runtime.InteropServices.Marshal.SizeOf(typeof(MEMORYSTATUSEX));
+                if (GlobalMemoryStatusEx(m))
+                    return (m.ullTotalPhys / 1024.0 / 1024 / 1024).ToString("F1") + " GB";
+            }
+            catch { }
+            return "";
+        }
+
+        private static string Gpu()
+        {
+            try
+            {
+                string bas = @"SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}";
+                using (var root = Registry.LocalMachine.OpenSubKey(bas))
+                {
+                    if (root == null) return "";
+
+                    string first = "";
+                    foreach (string sub in root.GetSubKeyNames())
+                    {
+                        using (var k = root.OpenSubKey(sub))
+                        {
+                            if (k == null) continue;
+                            string name = (k.GetValue("DriverDesc") as string);
+                            if (string.IsNullOrEmpty(name)) continue;
+                            name = name.Trim();
+                            if (first.Length == 0) first = name;
+
+                            // 跳过远程桌面 / 虚拟显示器驱动
+                            string lower = name.ToLowerInvariant();
+                            if (lower.Contains("oray") || lower.Contains("virtual") ||
+                                lower.Contains("basic display") || lower.Contains("remote") ||
+                                lower.Contains("idddriver") || lower.Contains("mirror"))
+                                continue;
+
+                            return name;
+                        }
+                    }
+                    return first;
+                }
+            }
+            catch { }
+            return "";
+        }
+
+        private static string SteamVersion(string root)
+        {
+            try
+            {
+                string log = Path.Combine(root, "logs", "content_log.txt");
+                if (!File.Exists(log)) return "";
+                using (var fs = new FileStream(log, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+                using (var sr = new StreamReader(fs, Encoding.UTF8))
+                {
+                    for (int i = 0; i < 400; i++)
+                    {
+                        string line = sr.ReadLine();
+                        if (line == null) break;
+                        int at = line.IndexOf("Client version:", StringComparison.Ordinal);
+                        if (at >= 0) return line.Substring(at + 15).Trim();
+                    }
+                }
+            }
+            catch { }
+            return "";
+        }
+
+        private static string WpeVersion(string steamRoot)
+        {
+            try
+            {
+                foreach (string lib in SteamEnv.Libraries(steamRoot))
+                {
+                    string f = Path.Combine(lib, @"steamapps\common\wallpaper_engine\version.json");
+                    if (!File.Exists(f)) continue;
+                    var m = Regex.Match(File.ReadAllText(f), "\"version\"\\s*:\\s*\"([^\"]+)\"");
+                    if (m.Success) return m.Groups[1].Value;
+                }
+            }
+            catch { }
+            return "";
+        }
+
+        /// <summary>电脑配置 / 运行环境 / Steam 与 WPE 版本；只写本地日志</summary>
+        public static List<string> EnvironmentLines()
+        {
+            var list = new List<string>();
+            string steamRoot = "";
+            try { steamRoot = SteamEnv.Root(); } catch { }
+
+            string os = Reg(@"SOFTWARE\Microsoft\Windows NT\CurrentVersion", "ProductName");
+            string disp = Reg(@"SOFTWARE\Microsoft\Windows NT\CurrentVersion", "DisplayVersion");
+            string build = Reg(@"SOFTWARE\Microsoft\Windows NT\CurrentVersion", "CurrentBuild");
+            if (string.IsNullOrEmpty(os)) os = Environment.OSVersion.VersionString;
+
+            string cpu = Reg(@"HARDWARE\DESCRIPTION\System\CentralProcessor\0", "ProcessorNameString");
+            string ram = Ram();
+            string gpu = Gpu();
+            string steamVer = SteamVersion(steamRoot);
+            string wpeVer = WpeVersion(steamRoot);
+
+            string screen = "";
+            try
+            {
+                var b = Screen.PrimaryScreen.Bounds;
+                screen = b.Width + "×" + b.Height;
+            }
+            catch { }
+
+            list.Add("--- 环境 ---");
+            list.Add("程序   " + Version + "  " + (Environment.Is64BitProcess ? "x64" : "x86"));
+            list.Add("系统   " + os + (disp.Length > 0 ? " " + disp : "") + (build.Length > 0 ? " (" + build + ")" : ""));
+            list.Add("管理员 " + (IsElevated ? "是" : "否"));
+            list.Add("CPU    " + (cpu.Length > 0 ? cpu : "未知"));
+            list.Add("内存   " + (ram.Length > 0 ? ram : "未知"));
+            list.Add("显卡   " + (gpu.Length > 0 ? gpu : "未知"));
+            list.Add("屏幕   " + (screen.Length > 0 ? screen : "未知"));
+            list.Add("语言   " + System.Globalization.CultureInfo.CurrentUICulture.Name);
+            list.Add("Steam  " + (steamVer.Length > 0 ? steamVer : "未知") + (steamRoot.Length > 0 ? "  " + steamRoot : ""));
+            list.Add("壁纸引擎 " + (wpeVer.Length > 0 ? wpeVer : "未知"));
+            return list;
+        }
+        /// <summary>日志已开始后再补一份环境信息</summary>
+        public static void AppendEnvironment()
+        {
+            if (!Started || string.IsNullOrEmpty(LogFile)) return;
+
+            var sb = new StringBuilder();
+            foreach (string l in EnvironmentLines()) sb.AppendLine(l);
+
+            lock (Sync)
+            {
+                try { File.AppendAllText(LogFile, sb.ToString(), new UTF8Encoding(false)); } catch { }
+            }
         }
 
         /// <summary>写一行日志（同时进界面日志页）</summary>
@@ -2669,7 +2886,6 @@ namespace SteamWorkshopDoctor
         public static bool EulaAccepted;
         public static string Theme = "light";
         public static string AccountOverride = "";
-        public static bool Verbose;
 
         private static string FilePath
         {
@@ -2693,7 +2909,7 @@ namespace SteamWorkshopDoctor
                     if (k.Equals("eula", StringComparison.OrdinalIgnoreCase)) EulaAccepted = v == "1";
                     if (k.Equals("theme", StringComparison.OrdinalIgnoreCase)) Theme = v;
                     if (k.Equals("account", StringComparison.OrdinalIgnoreCase)) AccountOverride = v;
-                    if (k.Equals("verbose", StringComparison.OrdinalIgnoreCase)) Verbose = v == "1";
+
                 }
             }
             catch { }
@@ -2707,14 +2923,102 @@ namespace SteamWorkshopDoctor
                     "only=" + (OnlyWpe ? "1" : "0") + "\r\n" +
                     "eula=" + (EulaAccepted ? "1" : "0") + "\r\n" +
                     "theme=" + Theme + "\r\n" +
-                    "account=" + AccountOverride + "\r\n" +
-                    "verbose=" + (Verbose ? "1" : "0") + "\r\n",
+                    "account=" + AccountOverride + "\r\n",
                     new UTF8Encoding(false));
             }
             catch { }
         }
     }
 
+    /// <summary>开启详细日志前的告知与同意</summary>
+    internal sealed class VerboseConsentForm : Form
+    {
+        public VerboseConsentForm()
+        {
+            Text = "开启详细日志模式";
+            StartPosition = FormStartPosition.CenterParent;
+            Size = new Size(620, 470);
+            MinimumSize = new Size(540, 400);
+            BackColor = Theme.Page;
+            Font = Theme.FBody;
+            DoubleBuffered = true;
+            ShowInTaskbar = false;
+            MaximizeBox = false;
+            MinimizeBox = false;
+
+            var title = new Label
+            {
+                Text = "开启详细日志模式",
+                Font = Theme.FTitle,
+                ForeColor = Theme.Label,
+                BackColor = Color.Transparent,
+                AutoSize = true,
+                Location = new Point(28, 24),
+                Tag = "1"
+            };
+            var sub = new Label
+            {
+                Text = "开启前请确认下面的内容",
+                Font = Theme.FSub,
+                ForeColor = Theme.Label2,
+                BackColor = Color.Transparent,
+                AutoSize = true,
+                Location = new Point(30, 56),
+                Tag = "2"
+            };
+
+            var body = new Label
+            {
+                Text = "详细日志会读取以下信息，只写入本机的日志文件：\r\n\r\n" +
+                       "· 电脑配置：CPU、内存、显卡、屏幕分辨率\r\n" +
+                       "· 运行环境：Windows 版本、.NET 版本、管理员状态、界面语言\r\n" +
+                       "· Steam 版本与安装路径\r\n" +
+                       "· Wallpaper Engine 版本\r\n\r\n" +
+                       "不会读取或记录账号密码、聊天记录、浏览历史、文件内容等任何隐私信息。\r\n" +
+                       "所有内容只保存在本机，不会上传到任何服务器。\r\n\r\n" +
+                       "详细日志只对本次运行有效，关闭程序后会自动关闭。",
+                Font = Theme.FSub,
+                ForeColor = Theme.Label2,
+                BackColor = Color.Transparent,
+                AutoSize = true,
+                MaximumSize = new Size(520, 0),
+                Location = new Point(20, 18),
+                Tag = "2"
+            };
+
+            var card = new Card { Dock = DockStyle.Fill };
+            card.Controls.Add(body);
+
+            var ok = new AppButton { Text = "同意并开启", Kind = ButtonKind.Prominent, Size = new Size(120, 32) };
+            ok.Click += (s, e) => { DialogResult = DialogResult.OK; };
+
+            var no = new AppButton { Text = "不同意", Kind = ButtonKind.Plain, Size = new Size(92, 32) };
+            no.Click += (s, e) => { DialogResult = DialogResult.Cancel; };
+
+            var footer = new FlowLayoutPanel
+            {
+                Dock = DockStyle.Bottom,
+                Height = 58,
+                FlowDirection = FlowDirection.RightToLeft,
+                BackColor = Color.Transparent,
+                Padding = new Padding(24, 13, 24, 13)
+            };
+            footer.Controls.Add(ok);
+            footer.Controls.Add(no);
+
+            var host = new Panel { Dock = DockStyle.Fill, Padding = new Padding(28, 84, 28, 4), BackColor = Theme.Page };
+            host.Controls.Add(card);
+
+            Controls.Add(host);
+            Controls.Add(footer);
+            Controls.Add(title);
+            Controls.Add(sub);
+
+            Shown += (s, e) => NativeTheme.TitleBar(Handle);
+            KeyPreview = true;
+            KeyDown += (s, e) => { if (e.KeyCode == Keys.Escape) DialogResult = DialogResult.Cancel; };
+        }
+    }
     /// <summary>免责声明 / 关于</summary>
     internal sealed class DeclForm : Form
     {
@@ -3141,13 +3445,6 @@ internal static class Legal
             ApplyTheme();
             BuildLogText();
 
-            Diag.Verbose = Prefs.Verbose;
-            if (Prefs.Verbose)
-            {
-                Diag.Start("启动（详细日志）");
-                Log("程序启动 · 详细日志模式");
-            }
-
             KeyDown += (s, e) =>
             {
                 if (e.Control && e.KeyCode == Keys.D1) ShowPage(0);
@@ -3176,12 +3473,6 @@ internal static class Legal
             if (Diag.Started)
             {
                 Log("关闭程序");
-                Diag.Stop("正常关闭");
-            }
-            else if (Prefs.Verbose)
-            {
-                Diag.Start("关闭时生成");
-                Log("本次没有操作，仍生成日志");
                 Diag.Stop("正常关闭");
             }
         }
@@ -3602,22 +3893,31 @@ internal static class Legal
                 Diag.Detail("切换外观：" + (Theme.Mode == AppTheme.Dark ? "深色" : "浅色"));
             };
 
-            _swVerbose = new Switch { On = Prefs.Verbose };
+            _swVerbose = new Switch { On = Diag.Verbose };
             _swVerbose.Toggled += (s, e) =>
             {
-                Prefs.Verbose = _swVerbose.On;
-                Prefs.Save();
-                Diag.Verbose = _swVerbose.On;
-
-                if (_swVerbose.On)
+                if (!_swVerbose.On)
                 {
-                    Diag.Start("详细日志");
-                    Log("详细日志已开启");
-                }
-                else
-                {
+                    Diag.Verbose = false;
                     Log("详细日志已关闭");
+                    return;
                 }
+
+                // 必须先在弹窗里同意
+                bool agreed;
+                using (var dlg = new VerboseConsentForm()) agreed = dlg.ShowDialog(this) == DialogResult.OK;
+
+                if (!agreed)
+                {
+                    _swVerbose.On = false;
+                    _swVerbose.Invalidate();
+                    return;
+                }
+
+                Diag.Verbose = true;
+                if (Diag.Started) Diag.AppendEnvironment();
+                Diag.Start("详细日志");
+                Log("详细日志已开启（用户已同意）");
             };
 
             _accBox = new InputField
@@ -3786,7 +4086,7 @@ internal static class Legal
 
             ApplyThemeToInput();
             if (_swTheme != null) _swTheme.On = Theme.Mode == AppTheme.Dark;
-            if (_swVerbose != null) _swVerbose.On = Prefs.Verbose;
+            if (_swVerbose != null) _swVerbose.On = Diag.Verbose;
             if (_swOnlyWpe != null) _swOnlyWpe.On = Prefs.OnlyWpe;
             if (_logBox != null) NativeTheme.Apply(_logBox.Handle);
             _sort.Invalidate();
