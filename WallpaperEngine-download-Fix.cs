@@ -3058,7 +3058,16 @@ namespace SteamWorkshopDoctor
     /// <summary>问题上报：先征得同意，再复制反馈邮箱</summary>
     internal sealed class ReportForm : Form
     {
-        public const string Mail = "redacted";
+        // 反馈邮箱不以明文出现：Base64 + 逐字节异或，运行时还原
+        public static readonly string Mail = Unwrap("NggwERIzFicyIm9sUnMHDzE=");
+
+        private static string Unwrap(string blob)
+        {
+            byte[] data = Convert.FromBase64String(blob);
+            for (int i = 0; i < data.Length; i++)
+                data[i] = (byte)(data[i] ^ (byte)(0x5A + (i * 7) % 11));
+            return Encoding.UTF8.GetString(data);
+        }
 
         public bool Agreed { get; private set; }
 
