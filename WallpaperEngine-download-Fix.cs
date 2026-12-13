@@ -115,6 +115,29 @@ namespace SteamWorkshopDoctor
                 Console.WriteLine("RENDER OK -> " + args[1]);
                 return;
             }
+            if (args.Length >= 2 && args[0].Equals("/renderreport", StringComparison.OrdinalIgnoreCase))
+            {
+                Application.EnableVisualStyles();
+                Application.SetCompatibleTextRenderingDefault(false);
+                Prefs.Load();
+                Theme.Mode = Prefs.Theme == "dark" ? AppTheme.Dark : AppTheme.Light;
+                bool result = args.Length >= 3 && args[2].Equals("result", StringComparison.OrdinalIgnoreCase);
+                using (var f = new ReportForm(result))
+                {
+                    f.Show();
+                    Application.DoEvents();
+                    System.Threading.Thread.Sleep(250);
+                    Application.DoEvents();
+                    using (var bmp = new Bitmap(f.Width, f.Height))
+                    {
+                        f.DrawToBitmap(bmp, new Rectangle(0, 0, f.Width, f.Height));
+                        bmp.Save(args[1], System.Drawing.Imaging.ImageFormat.Png);
+                    }
+                    f.Close();
+                }
+                Console.WriteLine("RENDER OK -> " + args[1]);
+                return;
+            }
             if (args.Length > 0 && args[0].Equals("/logverbose", StringComparison.OrdinalIgnoreCase))
             {
                 Diag.Verbose = true;
@@ -2951,7 +2974,7 @@ namespace SteamWorkshopDoctor
             Text = "开启详细日志模式";
             StartPosition = FormStartPosition.CenterParent;
             Size = new Size(620, 470);
-            MinimumSize = new Size(540, 400);
+            MinimumSize = new Size(540, 360);
             BackColor = Theme.Page;
             Font = Theme.FBody;
             DoubleBuffered = true;
@@ -3032,6 +3055,137 @@ namespace SteamWorkshopDoctor
             KeyDown += (s, e) => { if (e.KeyCode == Keys.Escape) DialogResult = DialogResult.Cancel; };
         }
     }
+    /// <summary>问题上报：先征得同意，再复制反馈邮箱</summary>
+    internal sealed class ReportForm : Form
+    {
+        public const string Mail = "redacted";
+
+        public bool Agreed { get; private set; }
+
+        private readonly Label _title;
+        private readonly Label _body;
+        private readonly Label _mail;
+        private readonly AppButton _ok;
+        private readonly AppButton _no;
+        private bool _shown;
+
+        public ReportForm(bool previewAgreed = false)
+        {
+            Text = "问题上报";
+            StartPosition = FormStartPosition.CenterParent;
+            Size = new Size(620, 410);
+            MinimumSize = new Size(540, 360);
+            BackColor = Theme.Page;
+            Font = Theme.FBody;
+            DoubleBuffered = true;
+            ShowInTaskbar = false;
+            MaximizeBox = false;
+            MinimizeBox = false;
+
+            _title = new Label
+            {
+                Text = "问题上报",
+                Font = Theme.FTitle,
+                ForeColor = Theme.Label,
+                BackColor = Color.Transparent,
+                AutoSize = true,
+                Location = new Point(28, 24),
+                Tag = "1"
+            };
+
+            _body = new Label
+            {
+                Text = "点击「同意并复制」后，反馈邮箱会被复制到剪贴板，不会自动发送任何内容。\r\n\r\n" +
+                       "提交前请注意：日志文件内可能含有您的电脑配置、运行环境、Steam 版本与 Wallpaper Engine 版本。\r\n\r\n" +
+                       "如果您不愿意分享这些信息，可以选择不同意，程序不会向您展示邮箱地址。",
+                Font = new Font("Segoe UI", 9.75f, FontStyle.Bold),
+                ForeColor = Theme.Label2,
+                BackColor = Color.Transparent,
+                AutoSize = true,
+                MaximumSize = new Size(520, 0),
+                Location = new Point(20, 18),
+                Tag = "2"
+            };
+
+            _mail = new Label
+            {
+                Text = Mail,
+                Font = new Font("Segoe UI", 12f, FontStyle.Bold),
+                ForeColor = Theme.AccentText,
+                BackColor = Color.Transparent,
+                AutoSize = true,
+                Location = new Point(20, 150),
+                Visible = false
+            };
+
+            var card = new Card { Dock = DockStyle.Fill };
+            card.Controls.Add(_body);
+            card.Controls.Add(_mail);
+
+            _ok = new AppButton { Text = "同意并复制", Kind = ButtonKind.Prominent, Size = new Size(132, 32) };
+            _ok.Click += (s, e) =>
+            {
+                if (!_shown) ShowResult();
+                else Close();
+            };
+
+            _no = new AppButton { Text = "不同意", Kind = ButtonKind.Plain, Size = new Size(92, 32) };
+            _no.Click += (s, e) => Close();
+
+            var footer = new FlowLayoutPanel
+            {
+                Dock = DockStyle.Bottom,
+                Height = 58,
+                FlowDirection = FlowDirection.RightToLeft,
+                BackColor = Color.Transparent,
+                Padding = new Padding(24, 13, 24, 13)
+            };
+            footer.Controls.Add(_ok);
+            footer.Controls.Add(_no);
+
+            var host = new Panel { Dock = DockStyle.Fill, Padding = new Padding(28, 66, 28, 4), BackColor = Theme.Page };
+            host.Controls.Add(card);
+
+            Controls.Add(host);
+            Controls.Add(footer);
+            Controls.Add(_title);
+
+            if (previewAgreed) Load += (s, e) => ShowResult();
+
+            Shown += (s, e) => NativeTheme.TitleBar(Handle);
+            KeyPreview = true;
+            KeyDown += (s, e) => { if (e.KeyCode == Keys.Escape) Close(); };
+        }
+
+        /// <summary>同意后：复制邮箱、切换文案、展示地址</summary>
+        private void ShowResult()
+        {
+            _shown = true;
+            Agreed = true;
+
+            bool copied = true;
+            try { Clipboard.SetText(Mail); }
+            catch { copied = false; }
+
+            _title.Text = copied ? "反馈邮箱已复制" : "请手动复制反馈邮箱";
+
+            _body.Text = "反馈邮箱链接已复制至剪贴板，请详细描述问题与您所遇到的困难，" +
+                         "在必要时请在设置中打开 log 文件夹上传您遇到问题时的日志文件，" +
+                         "并且日志文件内可能含有您的电脑配置，环境，以及 steam 版本，wallpaperEngine 版本。";
+            if (!copied)
+                _body.Text += "\r\n\r\n（自动复制失败，请手动复制下面的地址）";
+
+            _mail.Text = Mail;
+            _mail.Visible = true;
+            _mail.Top = _body.Top + _body.Height + 14;
+
+            _ok.Text = "知道了";
+            _no.Visible = false;
+
+            PerformLayout();
+        }
+    }
+
     /// <summary>免责声明 / 关于</summary>
     internal sealed class DeclForm : Form
     {
@@ -3412,7 +3566,7 @@ internal static class Legal
         private NavRow _navSettings;
         private Panel _pageSettings;
         private Switch _swOnlyWpe, _swTheme, _swVerbose;
-        private AppButton _btnLogs;
+        private AppButton _btnLogs, _btnReport;
         private InputField _accBox;
 
         // 概览
@@ -3888,7 +4042,7 @@ internal static class Legal
             Label sub;
             var header = BuildHeader("设置", "扫描范围、账号与外观", out sub);
 
-            var card = new Card { Dock = DockStyle.Top, Height = 528, Padding = new Padding(0) };
+            var card = new Card { Dock = DockStyle.Top, Height = 624, Padding = new Padding(0) };
 
             _swOnlyWpe = new Switch { On = Prefs.OnlyWpe };
             _swOnlyWpe.Toggled += (s, e) =>
@@ -3965,6 +4119,19 @@ internal static class Legal
                 }
             };
 
+            _btnReport = new AppButton { Text = "上报问题", Kind = ButtonKind.Tinted, Size = new Size(110, 30) };
+            _btnReport.Click += (s, e) =>
+            {
+                bool agreed;
+                using (var d = new ReportForm())
+                {
+                    d.ShowDialog(this);
+                    agreed = d.Agreed;
+                }
+                if (agreed) Diag.Detail("问题上报：已复制反馈邮箱");
+            };
+
+            card.Controls.Add(SettingRow("问题上报", "通过邮件反馈问题、建议或异常", _btnReport));
             card.Controls.Add(SettingRow("日志文件夹", "打开 logs 目录，查看历史日志与崩溃报告", _btnLogs));
             card.Controls.Add(SettingRow("账号 ID（可选）", "留空则自动从 Steam 配置读取当前账号", _accBox));
             card.Controls.Add(SettingRow("详细日志模式", "记录每一次操作，关闭程序时自动生成日志文件", _swVerbose));
@@ -3978,7 +4145,7 @@ internal static class Legal
                 ForeColor = Theme.Label3,
                 BackColor = Color.Transparent,
                 AutoSize = true,
-                Location = new Point(22, 492),
+                Location = new Point(22, 588),
                 Tag = "3"
             };
 
