@@ -101,10 +101,10 @@ run-verbose-20261213-121710.log   详细模式
 2. **日志开头附一份环境**，方便排查兼容性问题：
 
 ```
-WallpaperEngine-download-Fix 2.6
+WallpaperEngine-download-Fix 2.7
 开始   详细日志
 --- 环境 ---
-程序   2.6  x64
+程序   2.7  x64
 系统   Windows 10 Pro 25H2 (26200)
 管理员 是
 CPU    11th Gen Intel(R) Core(TM) i5-11400F @ 2.60GHz
