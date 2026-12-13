@@ -2211,6 +2211,7 @@ namespace SteamWorkshopDoctor
 
         public event EventHandler SelectionChanged;
         public event EventHandler ItemActivated;
+        public event EventHandler CheckedChanged;
 
         private const int RowH = 68;
         private const int HeaderH = 32;
@@ -2350,6 +2351,7 @@ namespace SteamWorkshopDoctor
             string id = Items[i].Id;
             if (Checked.Contains(id)) Checked.Remove(id); else Checked.Add(id);
             Invalidate();
+            if (CheckedChanged != null) CheckedChanged(this, EventArgs.Empty);
         }
 
         private void ScrollToBar(int y)
@@ -2486,6 +2488,10 @@ namespace SteamWorkshopDoctor
         public static bool Started { get; private set; }
         public static string LogFile { get; private set; }
 
+        /// <summary>详细模式：记录每一次操作</summary>
+        public static bool Verbose;
+        private static DateTime _startedAt;
+
         public static string LogDir { get { return Folder("logs"); } }
         public static string CrashDir { get { return Folder("crash"); } }
 
@@ -2529,10 +2535,31 @@ namespace SteamWorkshopDoctor
                     head.AppendLine("开始   " + reason);
                     File.WriteAllText(LogFile, head.ToString(), new UTF8Encoding(false));
                     Prune(LogDir, "run-*.log", 20);
+                    _startedAt = DateTime.Now;
                 }
                 catch { }
             }
 
+        }
+
+        /// <summary>详细模式下才记录的操作</summary>
+        public static void Detail(string message)
+        {
+            if (!Verbose) return;
+            Line(message);
+        }
+
+        /// <summary>关闭程序时补一次收尾</summary>
+        public static void Stop(string reason)
+        {
+            if (!Started) return;
+
+            TimeSpan span = DateTime.Now - _startedAt;
+            string dur = span.TotalMinutes < 1
+                ? Math.Max(1, (int)span.TotalSeconds) + " 秒"
+                : ((int)span.TotalMinutes) + " 分钟";
+
+            Line("结束记录 · " + reason + " · 运行 " + dur);
         }
 
         /// <summary>写一行日志（同时进界面日志页）</summary>
@@ -2642,6 +2669,7 @@ namespace SteamWorkshopDoctor
         public static bool EulaAccepted;
         public static string Theme = "light";
         public static string AccountOverride = "";
+        public static bool Verbose;
 
         private static string FilePath
         {
@@ -2665,6 +2693,7 @@ namespace SteamWorkshopDoctor
                     if (k.Equals("eula", StringComparison.OrdinalIgnoreCase)) EulaAccepted = v == "1";
                     if (k.Equals("theme", StringComparison.OrdinalIgnoreCase)) Theme = v;
                     if (k.Equals("account", StringComparison.OrdinalIgnoreCase)) AccountOverride = v;
+                    if (k.Equals("verbose", StringComparison.OrdinalIgnoreCase)) Verbose = v == "1";
                 }
             }
             catch { }
@@ -2678,7 +2707,8 @@ namespace SteamWorkshopDoctor
                     "only=" + (OnlyWpe ? "1" : "0") + "\r\n" +
                     "eula=" + (EulaAccepted ? "1" : "0") + "\r\n" +
                     "theme=" + Theme + "\r\n" +
-                    "account=" + AccountOverride + "\r\n",
+                    "account=" + AccountOverride + "\r\n" +
+                    "verbose=" + (Verbose ? "1" : "0") + "\r\n",
                     new UTF8Encoding(false));
             }
             catch { }
@@ -3064,7 +3094,7 @@ internal static class Legal
         private NavRow _navOverview, _navItems, _navLog;
         private NavRow _navSettings;
         private Panel _pageSettings;
-        private Switch _swOnlyWpe, _swTheme;
+        private Switch _swOnlyWpe, _swTheme, _swVerbose;
         private InputField _accBox;
 
         // 概览
@@ -3111,6 +3141,13 @@ internal static class Legal
             ApplyTheme();
             BuildLogText();
 
+            Diag.Verbose = Prefs.Verbose;
+            if (Prefs.Verbose)
+            {
+                Diag.Start("启动（详细日志）");
+                Log("程序启动 · 详细日志模式");
+            }
+
             KeyDown += (s, e) =>
             {
                 if (e.Control && e.KeyCode == Keys.D1) ShowPage(0);
@@ -3130,6 +3167,23 @@ internal static class Legal
         {
             base.OnHandleCreated(e);
             ApplyTitleBar();
+        }
+
+        protected override void OnFormClosing(FormClosingEventArgs e)
+        {
+            base.OnFormClosing(e);
+
+            if (Diag.Started)
+            {
+                Log("关闭程序");
+                Diag.Stop("正常关闭");
+            }
+            else if (Prefs.Verbose)
+            {
+                Diag.Start("关闭时生成");
+                Log("本次没有操作，仍生成日志");
+                Diag.Stop("正常关闭");
+            }
         }
 
         protected override void OnShown(EventArgs e)
@@ -3218,6 +3272,8 @@ internal static class Legal
 
         private void ShowPage(int index)
         {
+            Diag.Detail("切换到页面：" + new[] { "概览", "壁纸", "日志", "设置" }[Math.Max(0, Math.Min(3, index))]);
+
             _navOverview.Selected = index == 0;
             _navItems.Selected = index == 1;
             _navLog.Selected = index == 2;
@@ -3393,7 +3449,11 @@ internal static class Legal
 
             var toolbar = new Panel { Dock = DockStyle.Top, Height = 44, BackColor = Theme.Page };
             _search = new SearchField { Location = new Point(0, 6), Size = new Size(240, 30) };
-            _search.TextChanged += (s, e) => ApplyItemsFilter();
+            _search.TextChanged += (s, e) =>
+            {
+                Diag.Detail("搜索：" + (_search.Text ?? ""));
+                ApplyItemsFilter();
+            };
 
             var sortLabel = new Label
             {
@@ -3412,7 +3472,11 @@ internal static class Legal
                 Size = new Size(132, 30),
                 Location = new Point(0, 7)
             };
-            _sort.SelectedChanged += (s, e) => ApplyItemsFilter();
+            _sort.SelectedChanged += (s, e) =>
+            {
+                Diag.Detail("排序：" + _sort.Options[_sort.Selected]);
+                ApplyItemsFilter();
+            };
 
             toolbar.Controls.Add(_search);
             toolbar.Controls.Add(sortLabel);
@@ -3432,11 +3496,25 @@ internal static class Legal
                 Selected = 0
             };
             segHost.Controls.Add(_segFilter);
-            _segFilter.SelectedChanged += (s, e) => ApplyItemsFilter();
+            _segFilter.SelectedChanged += (s, e) =>
+            {
+                Diag.Detail("筛选：" + _segFilter.Items[_segFilter.Selected]);
+                ApplyItemsFilter();
+            };
 
             var listCard = new Card { Dock = DockStyle.Fill, Padding = new Padding(10, 2, 10, 6) };
             _list = new ItemsList { Dock = DockStyle.Fill };
-            _list.SelectionChanged += (s, e) => UpdateSelectionLabel();
+            _list.SelectionChanged += (s, e) =>
+            {
+                UpdateSelectionLabel();
+                WorkshopItem cur = CurrentItem();
+                Diag.Detail("选中：" + (cur == null ? "无" : cur.Id));
+            };
+            _list.CheckedChanged += (s, e) =>
+            {
+                var checkedItems = CheckedItems();
+                Diag.Detail("勾选：" + checkedItems.Count + " 项");
+            };
             _list.ItemActivated += (s, e) => PreviewCurrentItem();
             listCard.Controls.Add(_list);
 
@@ -3505,7 +3583,7 @@ internal static class Legal
             Label sub;
             var header = BuildHeader("设置", "扫描范围、账号与外观", out sub);
 
-            var card = new Card { Dock = DockStyle.Top, Height = 336, Padding = new Padding(0) };
+            var card = new Card { Dock = DockStyle.Top, Height = 432, Padding = new Padding(0) };
 
             _swOnlyWpe = new Switch { On = Prefs.OnlyWpe };
             _swOnlyWpe.Toggled += (s, e) =>
@@ -3521,6 +3599,25 @@ internal static class Legal
                 Theme.Set(_swTheme.On ? AppTheme.Dark : AppTheme.Light);
                 Prefs.Theme = _swTheme.On ? "dark" : "light";
                 Prefs.Save();
+                Diag.Detail("切换外观：" + (Theme.Mode == AppTheme.Dark ? "深色" : "浅色"));
+            };
+
+            _swVerbose = new Switch { On = Prefs.Verbose };
+            _swVerbose.Toggled += (s, e) =>
+            {
+                Prefs.Verbose = _swVerbose.On;
+                Prefs.Save();
+                Diag.Verbose = _swVerbose.On;
+
+                if (_swVerbose.On)
+                {
+                    Diag.Start("详细日志");
+                    Log("详细日志已开启");
+                }
+                else
+                {
+                    Log("详细日志已关闭");
+                }
             };
 
             _accBox = new InputField
@@ -3536,6 +3633,7 @@ internal static class Legal
             ApplyThemeToInput();
 
             card.Controls.Add(SettingRow("账号 ID（可选）", "留空则自动从 Steam 配置读取当前账号", _accBox));
+            card.Controls.Add(SettingRow("详细日志模式", "记录每一次操作，关闭程序时自动生成日志文件", _swVerbose));
             card.Controls.Add(SettingRow("深色外观", "", _swTheme));
             card.Controls.Add(SettingRow("仅扫描 Wallpaper Engine", "只处理 appid 431960，忽略其他创意工坊", _swOnlyWpe));
 
@@ -3546,7 +3644,7 @@ internal static class Legal
                 ForeColor = Theme.Label3,
                 BackColor = Color.Transparent,
                 AutoSize = true,
-                Location = new Point(22, 300),
+                Location = new Point(22, 396),
                 Tag = "3"
             };
 
@@ -3688,6 +3786,7 @@ internal static class Legal
 
             ApplyThemeToInput();
             if (_swTheme != null) _swTheme.On = Theme.Mode == AppTheme.Dark;
+            if (_swVerbose != null) _swVerbose.On = Prefs.Verbose;
             if (_swOnlyWpe != null) _swOnlyWpe.On = Prefs.OnlyWpe;
             if (_logBox != null) NativeTheme.Apply(_logBox.Handle);
             _sort.Invalidate();
