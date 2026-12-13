@@ -2566,7 +2566,8 @@ namespace SteamWorkshopDoctor
 
                 try
                 {
-                    LogFile = Path.Combine(LogDir, "run-" + DateTime.Now.ToString("yyyyMMdd-HHmmss") + ".log");
+                    LogFile = Path.Combine(LogDir,
+                        "run-" + (Verbose ? "verbose-" : "normal-") + DateTime.Now.ToString("yyyyMMdd-HHmmss") + ".log");
                     var head = new StringBuilder();
                     head.AppendLine("WallpaperEngine-download-Fix " + Version);
                     if (!Verbose)
@@ -2583,6 +2584,18 @@ namespace SteamWorkshopDoctor
                 catch { }
             }
 
+        }
+
+        /// <summary>换一个新的日志文件（切换模式时用）</summary>
+        public static void StartFresh(string reason)
+        {
+            lock (Sync)
+            {
+                if (Started) Line("切换日志模式，后续写入新文件");
+                Started = false;
+                LogFile = "";
+            }
+            Start(reason);
         }
 
         /// <summary>详细模式下才记录的操作</summary>
@@ -3399,6 +3412,7 @@ internal static class Legal
         private NavRow _navSettings;
         private Panel _pageSettings;
         private Switch _swOnlyWpe, _swTheme, _swVerbose;
+        private AppButton _btnLogs;
         private InputField _accBox;
 
         // 概览
@@ -3874,7 +3888,7 @@ internal static class Legal
             Label sub;
             var header = BuildHeader("设置", "扫描范围、账号与外观", out sub);
 
-            var card = new Card { Dock = DockStyle.Top, Height = 432, Padding = new Padding(0) };
+            var card = new Card { Dock = DockStyle.Top, Height = 528, Padding = new Padding(0) };
 
             _swOnlyWpe = new Switch { On = Prefs.OnlyWpe };
             _swOnlyWpe.Toggled += (s, e) =>
@@ -3914,9 +3928,10 @@ internal static class Legal
                     return;
                 }
 
+                bool wasStarted = Diag.Started;
                 Diag.Verbose = true;
-                if (Diag.Started) Diag.AppendEnvironment();
-                Diag.Start("详细日志");
+                if (wasStarted) Diag.StartFresh("详细日志");
+                else Diag.Start("详细日志");
                 Log("详细日志已开启（用户已同意）");
             };
 
@@ -3932,6 +3947,25 @@ internal static class Legal
             };
             ApplyThemeToInput();
 
+            _btnLogs = new AppButton { Text = "打开 logs", Kind = ButtonKind.Tinted, Size = new Size(110, 30) };
+            _btnLogs.Click += (s, e) =>
+            {
+                string dir = Diag.LogDir;
+                try
+                {
+                    Directory.CreateDirectory(dir);
+                    Process.Start(new ProcessStartInfo(dir) { UseShellExecute = true });
+                    Diag.Detail("打开日志文件夹");
+                }
+                catch
+                {
+                    try { Clipboard.SetText(dir); } catch { }
+                    MessageBox.Show(this, "无法打开资源管理器，路径已复制到剪贴板：\r\n" + dir,
+                        "日志文件夹", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                }
+            };
+
+            card.Controls.Add(SettingRow("日志文件夹", "打开 logs 目录，查看历史日志与崩溃报告", _btnLogs));
             card.Controls.Add(SettingRow("账号 ID（可选）", "留空则自动从 Steam 配置读取当前账号", _accBox));
             card.Controls.Add(SettingRow("详细日志模式", "记录每一次操作，关闭程序时自动生成日志文件", _swVerbose));
             card.Controls.Add(SettingRow("深色外观", "", _swTheme));
@@ -3944,7 +3978,7 @@ internal static class Legal
                 ForeColor = Theme.Label3,
                 BackColor = Color.Transparent,
                 AutoSize = true,
-                Location = new Point(22, 396),
+                Location = new Point(22, 492),
                 Tag = "3"
             };
 
