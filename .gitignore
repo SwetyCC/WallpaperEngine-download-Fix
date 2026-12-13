@@ -4,6 +4,10 @@ startup-error.txt
 selftest.log
 st.txt
 
+# 运行日志与崩溃报告
+logs/
+crash/
+
 # 备份文件
 *.bak
 appworkshop_*.acf.*

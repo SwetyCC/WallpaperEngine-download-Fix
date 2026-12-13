@@ -70,6 +70,41 @@ namespace SteamWorkshopDoctor
             }
 #endif
 
+            if (args.Length > 0 && args[0].Equals("/logui", StringComparison.OrdinalIgnoreCase))
+            {
+                Application.EnableVisualStyles();
+                Application.SetCompatibleTextRenderingDefault(false);
+                using (var f = new MainForm())
+                {
+                    f.SuppressAutoScan = true;
+                    f.Show();
+                    Application.DoEvents();
+                    f.HeadlessPopulate();
+                    f.HeadlessShowPage(1);
+                    Application.DoEvents();
+                    f.Close();
+                }
+                Console.WriteLine("log = " + (Diag.LogFile ?? "(none)"));
+                return;
+            }
+            if (args.Length > 0 && args[0].Equals("/logtest", StringComparison.OrdinalIgnoreCase))
+            {
+                Diag.Start("自检");
+                Diag.Line("测试：写入一行正常日志");
+                string crash = "";
+                try
+                {
+                    throw new UnauthorizedAccessException("模拟的访问被拒绝");
+                }
+                catch (Exception ex)
+                {
+                    Diag.Line("失败：自检 —— " + ex.Message);
+                    crash = Diag.Crash("自检", ex);
+                }
+                Console.WriteLine("log   = " + (Diag.LogFile ?? "(none)"));
+                Console.WriteLine("crash = " + (crash.Length > 0 ? crash : "(none)"));
+                return;
+            }
             if (args.Length > 0 && args[0].Equals("/selftest", StringComparison.OrdinalIgnoreCase))
             {
                 string outPath = args.Length > 1
@@ -384,10 +419,15 @@ namespace SteamWorkshopDoctor
             }
             catch { }
 
+            string crash = "";
+            try { crash = Diag.Crash("未处理异常", ex); } catch { }
+            try { Diag.Line("失败：未处理异常 —— " + ex.Message); } catch { }
+
             try
             {
                 MessageBox.Show(ex.ToString(),
-                    "WallpaperEngine-download-Fix 发生错误\n详细信息已写入 startup-error.txt",
+                    "WallpaperEngine-download-Fix 发生错误\n" +
+                    (string.IsNullOrEmpty(crash) ? "详细信息已写入 startup-error.txt" : "崩溃信息已保存到:\n" + crash),
                     MessageBoxButtons.OK, MessageBoxIcon.Error);
             }
             catch { }
@@ -2432,6 +2472,169 @@ namespace SteamWorkshopDoctor
     // ==================================================================
     //  配置与窗口
     // ==================================================================
+    //  运行日志与崩溃报告
+    //  只有用户第一次按下有实际意义的按钮后才开始落盘
+    // ==================================================================
+
+    internal static class Diag
+    {
+        public const string Version = "2.6";
+
+        private static readonly object Sync = new object();
+        private static readonly List<string> Recent = new List<string>();
+
+        public static bool Started { get; private set; }
+        public static string LogFile { get; private set; }
+
+        public static string LogDir { get { return Folder("logs"); } }
+        public static string CrashDir { get { return Folder("crash"); } }
+
+        private static string Folder(string name)
+        {
+            string d = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, name);
+            try { Directory.CreateDirectory(d); } catch { }
+            return d;
+        }
+
+        public static bool IsElevated
+        {
+            get
+            {
+                try
+                {
+                    var id = System.Security.Principal.WindowsIdentity.GetCurrent();
+                    return new System.Security.Principal.WindowsPrincipal(id)
+                        .IsInRole(System.Security.Principal.WindowsBuiltInRole.Administrator);
+                }
+                catch { return false; }
+            }
+        }
+
+        /// <summary>用户第一次做出有实际意义的操作时调用；重复调用无效</summary>
+        public static void Start(string reason)
+        {
+            if (Started) return;
+
+            lock (Sync)
+            {
+                if (Started) return;
+                Started = true;
+
+                try
+                {
+                    LogFile = Path.Combine(LogDir, "run-" + DateTime.Now.ToString("yyyyMMdd-HHmmss") + ".log");
+                    var head = new StringBuilder();
+                    head.AppendLine("WallpaperEngine-download-Fix " + Version);
+                    head.AppendLine("系统   " + Environment.OSVersion.VersionString + "  管理员 " + (IsElevated ? "是" : "否"));
+                    head.AppendLine("开始   " + reason);
+                    File.WriteAllText(LogFile, head.ToString(), new UTF8Encoding(false));
+                    Prune(LogDir, "run-*.log", 20);
+                }
+                catch { }
+            }
+
+        }
+
+        /// <summary>写一行日志（同时进界面日志页）</summary>
+        public static void Line(string message)
+        {
+            if (message == null) return;
+            string line = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + "  " + message;
+
+            lock (Sync)
+            {
+                Recent.Add(line);
+                if (Recent.Count > 60) Recent.RemoveAt(0);
+
+                if (!Started || string.IsNullOrEmpty(LogFile)) return;
+                try { File.AppendAllText(LogFile, line + "\r\n", new UTF8Encoding(false)); } catch { }
+            }
+        }
+
+        /// <summary>写崩溃文件，返回路径（失败返回空串）</summary>
+        public static string Crash(string operation, Exception ex)
+        {
+            var sb = new StringBuilder();
+            sb.AppendLine("时间   " + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss"));
+            sb.AppendLine("版本   " + Version);
+            sb.AppendLine("操作   " + operation);
+            if (ex != null)
+            {
+                sb.AppendLine("异常   " + ex.GetType().FullName);
+                sb.AppendLine("消息   " + ex.Message);
+            }
+            AppendContext(sb);
+
+            if (ex != null)
+            {
+                sb.AppendLine();
+                sb.AppendLine("--- 堆栈 ---");
+                sb.AppendLine(ex.ToString());
+            }
+            AppendRecent(sb);
+            return WriteCrash(sb);
+        }
+
+        /// <summary>没有异常对象时的崩溃/失败记录</summary>
+        public static string CrashText(string operation, string detail)
+        {
+            var sb = new StringBuilder();
+            sb.AppendLine("时间   " + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss"));
+            sb.AppendLine("版本   " + Version);
+            sb.AppendLine("操作   " + operation);
+            sb.AppendLine("详情   " + detail);
+            AppendContext(sb);
+            AppendRecent(sb);
+            return WriteCrash(sb);
+        }
+
+        private static void AppendContext(StringBuilder sb)
+        {
+            sb.AppendLine("管理员 " + (IsElevated ? "是" : "否"));
+            sb.AppendLine("系统   " + Environment.OSVersion.VersionString);
+            sb.AppendLine("程序   " + Application.ExecutablePath);
+            sb.AppendLine("日志   " + (string.IsNullOrEmpty(LogFile) ? "(未开始)" : LogFile));
+        }
+
+        private static void AppendRecent(StringBuilder sb)
+        {
+            sb.AppendLine();
+            sb.AppendLine("--- 最近日志 ---");
+            lock (Sync)
+            {
+                if (Recent.Count == 0) sb.AppendLine("(空)");
+                foreach (string l in Recent) sb.AppendLine(l);
+            }
+        }
+
+        private static string WriteCrash(StringBuilder body)
+        {
+            try
+            {
+                string path = Path.Combine(CrashDir, "crash-" + DateTime.Now.ToString("yyyyMMdd-HHmmss-fff") + ".txt");
+                File.WriteAllText(path, body.ToString(), new UTF8Encoding(false));
+                Prune(CrashDir, "crash-*.txt", 20);
+                return path;
+            }
+            catch { return ""; }
+        }
+
+        private static void Prune(string dir, string pattern, int keep)
+        {
+            try
+            {
+                var files = new DirectoryInfo(dir).GetFiles(pattern);
+                if (files.Length <= keep) return;
+                Array.Sort(files, (a, b) => b.LastWriteTime.CompareTo(a.LastWriteTime));
+                for (int i = keep; i < files.Length; i++)
+                {
+                    try { files[i].Delete(); } catch { }
+                }
+            }
+            catch { }
+        }
+    }
+    // ==================================================================
 
     internal static class Prefs
     {
@@ -2914,7 +3117,7 @@ internal static class Legal
                 if (e.Control && e.KeyCode == Keys.D2) ShowPage(1);
                 if (e.Control && e.KeyCode == Keys.D3) ShowPage(2);
                 if (e.Control && e.KeyCode == Keys.D4) ShowPage(3);
-                if (e.KeyCode == Keys.F5) RunScan();
+                if (e.KeyCode == Keys.F5) RunScan(true);
             };
         }
 
@@ -3021,7 +3224,10 @@ internal static class Legal
             _navSettings.Selected = index == 3;
 
             if (index == 1 && _itemsFinding == null && _last != null && _last.Findings.Count > 0)
+            {
+                EnsureLog("查看壁纸");
                 LoadItems(_last.Findings[0]);
+            }
 
             _pageOverview.Visible = index == 0;
             _pageItems.Visible = index == 1;
@@ -3082,7 +3288,7 @@ internal static class Legal
 
             Label sub;
             _btnRescan = new AppButton { Text = "重新扫描", Kind = ButtonKind.Tinted, Size = new Size(100, Theme.BtnH), Margin = new Padding(8, 0, 0, 0) };
-            _btnRescan.Click += (s, e) => RunScan();
+            _btnRescan.Click += (s, e) => RunScan(true);
             _btnFix = new AppButton { Text = "一键修复", Kind = ButtonKind.Prominent, Size = new Size(108, Theme.BtnH) };
             _btnFix.Click += (s, e) => RunFix();
 
@@ -3306,7 +3512,7 @@ internal static class Legal
             {
                 Prefs.OnlyWpe = _swOnlyWpe.On;
                 Prefs.Save();
-                if (!SuppressAutoScan) RunScan();
+                if (!SuppressAutoScan) RunScan(true);
             };
 
             _swTheme = new Switch { On = Theme.Mode == AppTheme.Dark };
@@ -3407,7 +3613,7 @@ internal static class Legal
         {
             var page = new Panel { Dock = DockStyle.Fill, Padding = new Padding(Theme.Pad, 20, Theme.Pad, Theme.Pad), BackColor = Theme.Page };
             Label sub;
-            var header = BuildHeader("日志", "本次运行的操作记录", out sub);
+            var header = BuildHeader("日志", "本次运行的操作记录 · 自动保存到 logs 目录", out sub);
 
             var card = new Card { Dock = DockStyle.Fill, Padding = new Padding(14) };
             _logBox = new TextBox
@@ -3435,6 +3641,27 @@ internal static class Legal
             _logLines.Add(line);
             if (_logLines.Count > 500) _logLines.RemoveAt(0);
             BuildLogText();
+            Diag.Line(message);
+        }
+
+        /// <summary>用户第一次做出有实际意义的操作时开始落盘</summary>
+        private void EnsureLog(string reason)
+        {
+            if (Diag.Started) return;
+            Diag.Start(reason);
+            Log("开始记录 · " + reason);
+        }
+
+        /// <summary>操作失败：写日志 + 生成崩溃文件</summary>
+        private void Fail(string operation, Exception ex)
+        {
+            Log("失败：" + operation + " —— " + (ex == null ? "未知错误" : ex.Message));
+            string path = Diag.Crash(operation, ex);
+            string body = (ex == null ? "操作失败。" : ex.Message);
+            if (!string.IsNullOrEmpty(path))
+                body += "\r\n\r\n崩溃信息已保存到：\r\n" + path;
+            MessageBox.Show(this, body, "操作失败 · " + operation,
+                MessageBoxButtons.OK, MessageBoxIcon.Error);
         }
 
         private void BuildLogText()
@@ -3494,8 +3721,9 @@ internal static class Legal
 
         // ---------------- 扫描与修复 ----------------
 
-        private async void RunScan()
+        private async void RunScan(bool userInitiated = false)
         {
+            if (userInitiated) EnsureLog("扫描");
             _btnRescan.Enabled = false;
             _btnFix.Enabled = false;
             SetStatus("正在扫描…", "读取 Steam 库、创意工坊清单与下载日志。", 1);
@@ -3509,6 +3737,8 @@ internal static class Legal
             catch (Exception ex)
             {
                 SetStatus("扫描失败", ex.Message, 2);
+                Log("失败：扫描 —— " + ex.Message);
+                Diag.Crash("扫描", ex);
                 Log("扫描失败：" + ex.Message);
             }
             finally
@@ -3590,6 +3820,7 @@ internal static class Legal
         private async void RunFix()
         {
             if (_last == null) return;
+            EnsureLog("一键修复");
 
             var targets = _last.Findings.Where(f => f.Actionable).ToList();
             if (targets.Count == 0)
@@ -3630,15 +3861,18 @@ internal static class Legal
                     rep.AcfsFixed, rep.EntriesRemoved, H.Gb(rep.BytesFreed)));
 
                 if (rep.Errors.Count > 0)
+                {
+                    Log("失败：修复 " + rep.Errors.Count + " 项 —— " + rep.Errors[0]);
+                    Diag.CrashText("一键修复（部分失败）", string.Join("\r\n", rep.Errors.ToArray()));
                     MessageBox.Show(this, string.Join("\r\n", rep.Errors.ToArray()), "部分操作失败",
                         MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                }
 
                 RunScan();
             }
             catch (Exception ex)
             {
-                Log("修复失败：" + ex.Message);
-                MessageBox.Show(this, ex.Message, "修复失败", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                Fail("一键修复", ex);
             }
             finally { _btnFix.Enabled = true; }
         }
@@ -3650,10 +3884,19 @@ internal static class Legal
         {
             if (f == null) return;
             _itemsFinding = f;
-            _items = ItemScanner.Scan(f);
+            try
+            {
+                _items = ItemScanner.Scan(f);
+            }
+            catch (Exception ex)
+            {
+                Fail("加载壁纸", ex);
+                return;
+            }
             lock (_list.Thumbs) { _list.Thumbs.Clear(); }
             _list.MyAccount = _last != null ? _last.AccountId : "";
             ApplyItemsFilter();
+            Log("壁纸页：" + _items.Count + " 项");
             StartThumbLoader();
         }
 
@@ -3770,6 +4013,8 @@ internal static class Legal
         {
             WorkshopItem it = CurrentItem();
             if (it == null) return;
+            EnsureLog("预览壁纸");
+            Log("预览：" + it.Id);
             string me = _last != null ? _last.AccountId : "";
             using (var d = new PreviewForm(it, me)) d.ShowDialog(this);
         }
@@ -3778,6 +4023,8 @@ internal static class Legal
         {
             WorkshopItem it = CurrentItem();
             if (it == null) return;
+            EnsureLog("打开文件夹");
+            Log("打开文件夹：" + it.Id);
             try
             {
                 string dir = it.Folder;
@@ -3791,6 +4038,7 @@ internal static class Legal
 
         private void ConvertCheckedItems()
         {
+            EnsureLog("转换为我的");
             var sel = CheckedItems();
             if (sel.Count == 0) { MessageBox.Show(this, "请先勾选要转换的壁纸。", "转换为我的", MessageBoxButtons.OK, MessageBoxIcon.Information); return; }
 
@@ -3813,7 +4061,7 @@ internal static class Legal
             }
             catch (Exception ex)
             {
-                MessageBox.Show(this, ex.Message, "转换失败", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                Fail("转换为我的", ex);
             }
         }
 
@@ -3834,6 +4082,7 @@ internal static class Legal
 
         private void DeleteItems(IList<WorkshopItem> items, string action)
         {
+            EnsureLog("删除壁纸");
             using (var d = new ConfirmListForm(items, action))
             {
                 d.ShowDialog(this);
@@ -3850,13 +4099,16 @@ internal static class Legal
                 ItemDeleteReport rep = ItemDeleter.Delete(_itemsFinding, items, m => { });
                 Log(string.Format("删除完成：{0} 个目录，释放 {1}", rep.FoldersDeleted, H.Gb(rep.BytesFreed)));
                 if (rep.Errors.Count > 0)
-                    Log("删除时出错 " + rep.Errors.Count + " 次");
+                {
+                    Log("失败：删除 " + rep.Errors.Count + " 个目录 —— " + rep.Errors[0]);
+                    Diag.CrashText("删除壁纸（部分失败）", string.Join("\r\n", rep.Errors.ToArray()));
+                }
                 LoadItems(_itemsFinding);
                 RunScan();
             }
             catch (Exception ex)
             {
-                MessageBox.Show(this, ex.Message, "删除失败", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                Fail("删除壁纸", ex);
             }
         }
 
